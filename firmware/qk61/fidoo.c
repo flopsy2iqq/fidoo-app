@@ -747,6 +747,7 @@ static uint32_t digest_drawings(void) {
 }
 
 static bool tell_light(uint8_t channel, uint8_t id, uint8_t *v);
+void        via_custom_value_command(uint8_t *data, uint8_t length); /* of QMK, but not in its header */
 
 static bool tell(uint8_t id, uint8_t *v) {
     switch (id) {

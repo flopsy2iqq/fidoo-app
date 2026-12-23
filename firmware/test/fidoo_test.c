@@ -422,7 +422,7 @@ static void new_keyboard(void) {
 static void first_start(int n) {
     const uint8_t *r = ASK(GET, HELLO);
     DONE(r);
-    expect(r[3] == 1 && r[4] == 1 && r[5] == 56 && r[6] == 22 && r[7] == 8 && r[8] == 8);
+    expect(r[3] == 2 && r[4] == 1 && r[5] == 56 && r[6] == 22 && r[7] == 8 && r[8] == 8);
     expect(r[12] == PROGRAM >> 12 && r[13] == 1 && (r[14] | r[15] << 8 | r[16] << 16) == 77000 && r[17] == 0);
     r = ASK(GET, STATE);
     expect(r[3] == 77 && r[4] == 1 && r[5] == 0 && r[6] == 0 && r[7] == 3 && r[8] == 10 && r[9] == 0);
