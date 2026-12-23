@@ -103,8 +103,12 @@ impl App {
                 "Answers over the dongle. Settings can be changed without a cable.",
             ),
             Link::Dongle if self.asleep(work) => tr(
-                "Клавиатура спит. Нажмите на ней любую клавишу, и связь вернётся.",
-                "The keyboard is asleep. Press any key on it to bring it back.",
+                "Не отвечает через донгл: спит, выключена или работает от кабеля. Нажмите на ней любую клавишу, и связь вернётся.",
+                "No answer over the dongle: it is asleep, off or on the cable. Press any key on it to bring it back.",
+            ),
+            Link::Dongle if work.draft.base().fidoo.is_some() => tr(
+                "Эта версия прошивки Fidoo не умеет менять настройки через донгл. Подключите кабель и обновите её ниже на этой странице.",
+                "This version of the Fidoo firmware takes no settings over the dongle. Plug in the cable and update it further down on this page.",
             ),
             Link::Dongle => tr(
                 "Работает через донгл. Он передаёт только нажатия, поэтому правки ждут в черновике до кабеля.",

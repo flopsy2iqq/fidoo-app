@@ -411,7 +411,7 @@ impl App {
 
     /// The keyboard has the Fidoo firmware and is behind the dongle, but it does not answer.
     pub fn asleep(&self, work: &Work) -> bool {
-        self.link == Link::Dongle && work.draft.base().fidoo.is_some()
+        self.link == Link::Dongle && work.draft.base().fidoo.is_some_and(|f| f.answers_by_radio())
     }
 
     /// The keyboard answers again: it gets what was changed in the meantime.
@@ -793,7 +793,7 @@ impl App {
         }
         let text = match self.link {
             Link::Cable | Link::Radio => name,
-            Link::Dongle if fidoo.is_some() => tr("Клавиатура спит", "The keyboard is asleep"),
+            Link::Dongle if fidoo.is_some_and(|f| f.answers_by_radio()) => tr("Клавиатура не отвечает", "The keyboard does not answer"),
             Link::Dongle => tr("Через донгл", "Over the dongle"),
             Link::Nothing => tr("Не подключена", "Not connected"),
         };

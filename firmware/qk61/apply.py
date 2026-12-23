@@ -72,13 +72,30 @@ def hue_wheel(text: str) -> str:
     return text.replace("\0", code)
 
 
+def one_name(text: str) -> str:
+    """The three Bluetooth names differ in their last digit only, so one of them is enough."""
+    start = text.index("    } else if (Commad == USER_BLE1_WRITE_NAME) {\n")
+    end = text.index("    }\n\n    es_spi_send_recv_by_dma(", start)
+    if text[start:end].count("else if (Commad == USER_BLE") != 3:
+        raise ValueError("the names are written in another way")
+    return text[:start] + (
+        "    } else if (Commad >= USER_BLE1_WRITE_NAME && Commad <= USER_BLE3_WRITE_NAME) {\n"
+        "        const uint8_t length = strlen(USER_BlE1_NAME);\n"
+        "        g_es_spi_tx_buf[3] = ((USER_BlE_ID >> 8) & 0XFF);\n"
+        "        g_es_spi_tx_buf[4] = (USER_BlE_ID & 0X00FF);\n"
+        "        g_es_spi_tx_buf[5] = length;\n"
+        "        memcpy(&g_es_spi_tx_buf[6], USER_BlE1_NAME, length);\n"
+        "        g_es_spi_tx_buf[5 + length] += Commad - USER_BLE1_WRITE_NAME;\n"
+    ) + text[end:]
+
+
 # path: [(old text, new text, how often the old text is there)]. A missing old text means "at the end". A function
 # gets the whole text and gives it back.
 CHANGES = {
     f"{KEYBOARD}/rules.mk": [
         (
             None,
-            f"\n# Fidoo\nRGB_MATRIX_CUSTOM_KB = yes\nEXTRAFLAGS += {SMALLER}\nSRC += fidoo.c small.S\n"
+            f"\n# Fidoo\nRGB_MATRIX_CUSTOM_KB = yes\nEXTRAFLAGS += {SMALLER} -DCRT1_AREAS_NUMBER=1\nSRC += fidoo.c small.S\n"
             + "".join(f"SRC += light/{n}.c\n" for n in ENGINE),
             1,
         ),
@@ -121,7 +138,12 @@ CHANGES = {
         ),
         ("        eeconfig_disable();\n", "        fidoo_forget();\n        eeconfig_disable();\n", 1),
     ],
+    # The factory's radio test starts when a status of the module looks a certain way. Nobody needs it.
+    f"{KEYBOARD}/common/user_emi.h": [("extern bool Emi_Test_Start;\n", "enum { Emi_Test_Start = 0 };\n", 1)],
+    f"{KEYBOARD}/common/user_emi.c": [("bool Emi_Test_Start = false;\n", "", 1)],
     f"{KEYBOARD}/common/user_spi.c": [
+        one_name,
+        ("\n        if (0XBB == Data[10]) {\n            Emi_Test_Start = true;\n            Emi_Init();\n        }\n", "", 1),
         ("                    if (Usb_Change_Mode_Wakeup) {\n", "                    if (Usb_Change_Mode_Wakeup && fidoo_may_sleep()) {\n", 1),
         (
             "            Keyboard_Status.System_Led_Status = Data[7];\n",
@@ -148,7 +170,7 @@ CHANGES = {
     f"{KEYBOARD}/common/user_system.c": [
         (
             "    Led_Power_Up = false;\n    Emi_Test_Start = false;\n",
-            "    Led_Power_Up = false;\n    Emi_Test_Start = false;\n    fidoo_awake();\n",
+            "    Led_Power_Up = false;\n    fidoo_awake();\n",
             1,
         ),
         (
@@ -158,6 +180,7 @@ CHANGES = {
         ),
     ],
     f"{KEYBOARD}/qk61.c": [
+        ("    Emi_Test_Start = false;\n", "", 1),
         (
             "    eeprom_driver_init();       // EEPROM initialization\n",
             "    eeprom_driver_init();       // EEPROM initialization\n    fidoo_start();\n",

@@ -695,6 +695,7 @@ static void by_radio(int n) {
     expect(module.heard == heard && module.looks - looks <= 101 && Keyboard_Status.System_Led_Status == 1);
 
     /* this is the example in docs/PROTOCOL.md, and the app has the same one */
+    module.read = module.heard;
     static const uint8_t way[] = {6, 7, 6, 5, 7, 1, 6, 4, 5, 1, 3, 5, 1, 0, 2, 5, 1, 0, 3}, codes[] = {32, 8, 33, 18, 56, 11, 46, 12};
     settings.dark = 44, settings.sleep = 45;
     for (unsigned i = 0; i < sizeof way; i++) expect(show(way[i], TAKEN));
@@ -703,9 +704,9 @@ static void by_radio(int n) {
     expect(!module.codes[module.heard - 1]);
 }
 
-/* The digests are the usual CRC-32, and through the dongle they are the same as through the cable. */
+/* Through the dongle the digests are the same as through the cable. */
 static void digests(int n) {
-    expect(digest(0xFFFFFFFF, (const uint8_t *)"123456789", 9) == ~0xCBF43926);
+    expect(digest(DIGEST_START, (const uint8_t *)"foobar", 6) == 0xBF9CF968); /* from the table of its authors */
     for (int i = 0; i < DYNAMIC_KEYMAP_LAYER_COUNT * MATRIX_ROWS * MATRIX_COLS; i++) (&keymap[0][0][0])[i] = rand();
     for (unsigned i = 0; i < sizeof macros; i++) macros[i] = rand();
     uint8_t first[PACKET], other[PACKET];
@@ -715,7 +716,7 @@ static void digests(int n) {
     macros[332] ^= 1;
     memcpy(other, ASK(GET, DIGEST), PACKET);
     for (int i = 3; i < 15; i += 4) expect(memcmp(&first[i], &other[i], 4));
-    expect(!first[11] && !first[12] && !first[13] && !first[14]);
+    expect(first[11] == 0xC5 && first[12] == 0x9D && first[13] == 0x1C && first[14] == 0x81); /* no drawings */
     /* channel 3 and then 2: brightness, effect, speed, colour */
     const uint8_t lights[] = {0x31, keys_now(), 0x33, 0x34, 0xA3, 0x21, lamp_now(), 0, 0x24, 0xA2};
     for (int i = 0; i < 10; i++) expect(i == 7 || other[15 + i] == lights[i]);

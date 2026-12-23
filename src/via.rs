@@ -37,12 +37,15 @@ pub mod extra {
     pub const PICTURE: u8 = 6;
     pub const LOADER: u8 = 7;
     pub const LAYER: u8 = 8;
+    pub const DIGEST: u8 = 9;
 }
 
 /// What the Fidoo firmware tells about itself and the keyboard.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fidoo {
+    /// The version of the channel of Fidoo. From 2 on the keyboard answers through the dongle.
+    pub protocol: u8,
     /// `Board::fidoo` of the keyboard it was made for.
     pub keyboard: u8,
     /// How many modes of the keys and of the indicator, motions and drawings it knows.
@@ -67,6 +70,27 @@ pub struct Fidoo {
     /// Whether the keyboard is in the mode for the Mac and not in the one for Windows, so that another layer lies at
     /// the bottom. The first builds do not tell it.
     pub mac: Option<bool>,
+}
+
+impl Fidoo {
+    pub fn answers_by_radio(&self) -> bool {
+        self.protocol >= 2
+    }
+}
+
+/// What the keyboard holds, in short, so that nobody has to read all of it to know whether it has changed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Digest {
+    pub keys: u32,
+    pub macros: u32,
+    pub pictures: u32,
+    /// Brightness, effect, speed, hue and saturation of the keys and of the indicator.
+    pub lights: [[u8; 5]; 2],
+}
+
+/// FNV-1a with 32 bits.
+pub fn digest(bytes: impl IntoIterator<Item = u8>) -> u32 {
+    bytes.into_iter().fold(0x811C_9DC5, |sum: u32, b| (sum ^ b as u32).wrapping_mul(0x0100_0193))
 }
 
 mod cmd {
@@ -115,6 +139,26 @@ pub trait Transport: Send {
     fn send(&mut self, packet: &[u8; PACKET]) -> Result<()>;
     /// Waits up to `timeout` for one report.
     fn receive(&mut self, timeout: Duration) -> Result<Option<[u8; PACKET]>>;
+    /// Nothing more will be asked for a while.
+    fn rest(&mut self) {}
+    /// Whether a keyboard that did not answer may answer now.
+    fn calls(&mut self) -> bool {
+        true
+    }
+}
+
+/// The parts of `new` that are not in `old`, in pieces of up to `size` bytes, and their places.
+pub fn changes<'a>(new: &'a [u8], old: Option<&[u8]>, size: usize) -> Vec<(usize, &'a [u8])> {
+    let old = old.filter(|o| o.len() == new.len());
+    let pieces = new.chunks(size).enumerate().map(|(n, piece)| (n * size, piece));
+    pieces
+        .filter_map(|(at, piece)| {
+            let Some(old) = old.map(|o| &o[at..at + piece.len()]) else { return Some((at, piece)) };
+            let other = |i: &usize| old[*i] != piece[*i];
+            let (first, last) = ((0..piece.len()).find(other)?, (0..piece.len()).rfind(other)?);
+            Some((at + first, &piece[first..=last]))
+        })
+        .collect()
 }
 
 pub struct Via {
@@ -124,6 +168,14 @@ pub struct Via {
 impl Via {
     pub fn new(link: Box<dyn Transport>) -> Self {
         Via { link }
+    }
+
+    pub fn rest(&mut self) {
+        self.link.rest();
+    }
+
+    pub fn calls(&mut self) -> bool {
+        self.link.calls()
     }
 
     /// Sends a request and waits for the reply that echoes its first `echo` bytes.
@@ -214,6 +266,7 @@ impl Via {
     pub fn hello(&mut self) -> Result<Fidoo> {
         let r = self.ask(&[cmd::LIGHT_GET, channel::FIDOO, extra::HELLO], &[], 3)?;
         let mut f = Fidoo {
+            protocol: r[3],
             keyboard: r[4],
             modes: r[5],
             lamp_modes: r[6],
@@ -227,19 +280,26 @@ impl Via {
         Ok(f)
     }
 
-    /// Where the program lies in the flash memory, how long it is, and how often the wireless module left a question
-    /// of the dongle unanswered.
+    /// Where the program lies in the flash memory and how long it is.
     #[cfg(test)]
-    pub fn inside(&mut self) -> Result<(u32, u32, u8)> {
+    pub fn inside(&mut self) -> Result<(u32, u32)> {
         let r = self.ask(&[cmd::LIGHT_GET, channel::FIDOO, extra::HELLO], &[], 3)?;
-        Ok(((r[12] as u32) << 12, u32::from_le_bytes([r[14], r[15], r[16], 0]), r[17]))
+        Ok(((r[12] as u32) << 12, u32::from_le_bytes([r[14], r[15], r[16], 0])))
+    }
+
+    /// Firmware that answers through the dongle knows this.
+    pub fn digest(&mut self) -> Result<Digest> {
+        let r = self.ask(&[cmd::LIGHT_GET, channel::FIDOO, extra::DIGEST], &[], 3)?;
+        let [keys, macros, pictures] = [3, 7, 11].map(|n| u32::from_le_bytes([r[n], r[n + 1], r[n + 2], r[n + 3]]));
+        Ok(Digest { keys, macros, pictures, lights: [15, 20].map(|n| [r[n], r[n + 1], r[n + 2], r[n + 3], r[n + 4]]) })
     }
 
     /// Reads again what can change without the app: the charge, the connection, the times of sleep, the layer at the
     /// bottom.
     pub fn state(&mut self, f: &mut Fidoo) -> Result<()> {
-        // What the firmware does not fill in comes back as it was sent.
-        let r = self.ask(&[cmd::LIGHT_GET, channel::FIDOO, extra::STATE], &[0, 0, 0, 0, 0, 0, 0xFF], 3)?;
+        // What the first builds do not fill in comes back as it was sent.
+        let filler: &[u8] = if f.answers_by_radio() { &[] } else { &[0, 0, 0, 0, 0, 0, 0xFF] };
+        let r = self.ask(&[cmd::LIGHT_GET, channel::FIDOO, extra::STATE], filler, 3)?;
         (f.battery, f.charging, f.link, f.drawn, f.dark, f.sleep) = (r[3].min(100), r[4] != 0, r[5], r[6], r[7], r[8]);
         f.mac = (r[9] < 2).then_some(r[9] == 1);
         Ok(())
@@ -308,18 +368,42 @@ impl Via {
         self.read_buffer(cmd::MACRO_READ, u16::from_be_bytes([r[1], r[2]]) as usize)
     }
 
-    /// Replaces the macro memory. The last byte is written as non-zero first and cleared at the end:
-    /// the firmware refuses to play macros while it is set, so a pulled cable cannot leave half a macro armed.
-    pub fn write_macros(&mut self, data: &[u8]) -> Result<()> {
+    /// Replaces the macro memory, but sends only what is not the same in `old`. The last byte is written as non-zero
+    /// first and cleared at the end: the firmware refuses to play macros while it is set, so a pulled cable cannot
+    /// leave half a macro armed.
+    pub fn write_macros(&mut self, data: &[u8], old: Option<&[u8]>) -> Result<()> {
         let Some(last) = data.len().checked_sub(1) else { return Ok(()) };
         let mut put = |offset: usize, bytes: &[u8]| {
             let [hi, lo] = (offset as u16).to_be_bytes();
             self.ask(&[cmd::MACRO_WRITE, hi, lo, bytes.len() as u8], bytes, 4).map(drop)
         };
         put(last, &[0xFF])?;
-        for (i, part) in data[..last].chunks(CHUNK).enumerate() {
-            put(i * CHUNK, part)?;
+        let old = old.filter(|o| o.len() == data.len()).map(|o| &o[..last]);
+        for (at, part) in changes(&data[..last], old, CHUNK) {
+            put(at, part)?;
         }
         put(last, &[0])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_digest_is_the_one_that_the_keyboard_tells() {
+        // From the table of its authors. The test of the firmware has the same one.
+        assert_eq!((digest(*b""), digest(*b"foobar")), (0x811C_9DC5, 0xBF9C_F968));
+    }
+
+    #[test]
+    fn only_what_has_changed_is_sent() {
+        let old: Vec<u8> = (0..60).collect();
+        let mut new = old.clone();
+        assert_eq!(changes(&new, Some(&old), 25), []);
+        (new[3], new[7], new[59]) = (99, 98, 97);
+        assert_eq!(changes(&new, Some(&old), 25), [(3, &[99, 4, 5, 6, 98][..]), (59, &[97][..])]);
+        assert_eq!(changes(&new, None, 25).iter().map(|c| (c.0, c.1.len())).collect::<Vec<_>>(), [(0, 25), (25, 25), (50, 10)]);
+        assert_eq!(changes(&new, Some(&old[1..]), 60).len(), 1, "something of another length says nothing");
     }
 }

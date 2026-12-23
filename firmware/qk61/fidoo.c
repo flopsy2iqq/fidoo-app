@@ -719,31 +719,29 @@ enum { HELLO = 1, STATE, SLEEP, TEXT, OWN, PICTURE, LOADER, LAYER, DIGEST };
 #define TEXT_PART 27
 #define PICTURE_PART 25
 
-/* The usual CRC-32. */
+/* FNV-1a with 32 bits. */
+#define DIGEST_START 0x811C9DC5
 static uint32_t digest(uint32_t sum, const uint8_t *bytes, uint8_t size) {
-    while (size--) {
-        sum ^= *bytes++;
-        for (uint8_t bit = 0; bit < 8; bit++) sum = sum >> 1 ^ (sum & 1 ? 0xEDB88320 : 0);
-    }
+    while (size--) sum = (sum ^ *bytes++) * 0x01000193;
     return sum;
 }
 
 static uint32_t digest_all(void (*read)(uint16_t offset, uint16_t size, uint8_t *data), uint16_t size) {
-    uint32_t sum = 0xFFFFFFFF;
-    for (uint16_t at = 0; at < size; at += 4) {
-        uint8_t part[4];
-        read(at, sizeof part, part);
-        sum = digest(sum, part, sizeof part);
+    uint32_t sum = DIGEST_START;
+    for (uint16_t at = 0; at < size; at++) {
+        uint8_t byte;
+        read(at, 1, &byte);
+        sum = digest(sum, &byte, 1);
     }
-    return ~sum;
+    return sum;
 }
 
 static uint32_t digest_drawings(void) {
-    uint32_t sum = 0xFFFFFFFF;
+    uint32_t sum = DIGEST_START;
     for (uint8_t slot = 0; slot < SLOTS; slot++) {
         if (drawn >> slot & 1) sum = digest(sum, slot == canvas_slot ? canvas.bytes : drawing(slot), PICTURE_SIZE);
     }
-    return ~sum;
+    return sum;
 }
 
 static bool tell_light(uint8_t channel, uint8_t id, uint8_t *v);

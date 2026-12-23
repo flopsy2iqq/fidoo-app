@@ -11,6 +11,7 @@ mod firmware;
 mod hid;
 mod i18n;
 mod keycodes;
+mod lamps;
 mod macros;
 mod preset;
 mod stage;

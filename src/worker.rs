@@ -5,10 +5,11 @@ use crate::demo::DemoKeyboard;
 use crate::draft::{Light, Place, Snapshot, Spot};
 use crate::drawing::SLOTS;
 use crate::engine::{Picture, Rgb};
-use crate::hid::{Finder, Found};
+use crate::hid::{Finder, Found, Radio};
+use crate::lamps::Lamps;
 use crate::stage::Source;
 use crate::store::{Store, now};
-use crate::via::{Error, Fidoo, PICTURE_PART, Result, Via, channel, extra, value};
+use crate::via::{Error, Fidoo, PICTURE_PART, Result, Transport, Via, changes, channel, digest, extra, value};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel as pipe};
@@ -130,19 +131,34 @@ fn watch(store: Store, orders: &Receiver<Order>, tell: &dyn Fn(Event) -> bool) {
         }
     };
     let mut last = None;
+    // The way through the dongle, and how many looks to wait there before the next question.
+    let mut line: Option<Lamps<Radio>> = None;
+    let (mut wait, mut pause) = (0, 1);
     loop {
         let found = finder.look().unwrap_or(Found::Nothing);
         let news = last.as_ref() != Some(&found);
+        if news {
+            (line, wait, pause) = (None, 0, 1);
+        }
         let mut event = None;
         let session = match &found {
             Found::Nothing => {
                 event = Some(Event::Nothing);
                 None
             }
-            Found::Dongle { path } => {
+            Found::Dongle { door } => {
                 event = Some(Event::Dongle);
-                // The keyboard may wake up at any time, so this door is tried again and again.
-                path.as_ref().and_then(|p| finder.open(p).ok()).and_then(|link| Session::by_radio(Via::new(Box::new(link)), &store))
+                // A keyboard with the Fidoo firmware calls when it wakes up. The lamps of any other one flicker at
+                // every question, so without a call the questions become rare.
+                let called = line.as_mut().is_some_and(Lamps::calls);
+                line = line.take().or_else(|| finder.enter(door.as_ref()?).ok());
+                if wait > 0 && !called {
+                    wait -= 1;
+                    None
+                } else {
+                    (wait, pause) = (pause, (pause * 2).min(50));
+                    line.take().and_then(|l| Session::by_radio(Via::new(Box::new(l)), &store))
+                }
             }
             Found::Cable { model, path, version } if news => match finder.open(path) {
                 Ok(link) => {
@@ -185,6 +201,10 @@ struct Session {
     /// Only the cable tells it.
     version: Option<u16>,
     fidoo: Option<Fidoo>,
+    /// `fidoo` has just been asked for.
+    fresh: bool,
+    /// Behind the dongle: what the keyboard holds as far as the app knows.
+    copy: Option<Snapshot>,
     /// Lights of the keys and of the indicator as the keyboard has them, to send only what changes.
     lights: [Option<Light>; 2],
     /// The same for the drawings, an empty place has no bytes. Nothing is known about a place after a broken transfer.
@@ -223,13 +243,16 @@ fn serve(
         }
         let mut order = match held.pop_front() {
             Some(o) => o,
-            None => match orders.recv_timeout(LOOK_EVERY) {
+            None => match orders.try_recv().or_else(|_| {
+                s.via.rest();
+                orders.recv_timeout(LOOK_EVERY)
+            }) {
                 Ok(o) => o,
                 Err(RecvTimeoutError::Disconnected) => return false,
                 Err(RecvTimeoutError::Timeout) if !present() => return true,
                 Err(RecvTimeoutError::Timeout) => {
                     looks += 1;
-                    if !known || !asleep && looks % LOOKS_PER_STATE != 0 {
+                    if !known || looks % LOOKS_PER_STATE != 0 && !(asleep && s.via.calls()) {
                         continue;
                     }
                     let event = match s.state() {
@@ -282,13 +305,26 @@ type Outcome<T> = std::result::Result<T, Trouble>;
 
 impl Session {
     fn new(via: Via, board: Board, store: Store) -> Session {
-        Session { via, board, store, radio: false, version: None, fidoo: None, lights: [None; 2], pictures: Default::default(), bare: None }
+        Session {
+            via,
+            board,
+            store,
+            radio: false,
+            version: None,
+            fidoo: None,
+            fresh: false,
+            copy: None,
+            lights: [None; 2],
+            pictures: Default::default(),
+            bare: None,
+        }
     }
 
     /// Asks behind the dongle. Only the Fidoo firmware answers there, and only while the keyboard is awake.
     fn by_radio(mut via: Via, store: &Store) -> Option<Session> {
-        let model = Board::by_fidoo(via.hello().ok()?.keyboard)?;
-        Some(Session { radio: true, ..Session::new(via, Board::new(model), store.clone()) })
+        let fidoo = via.hello().ok()?;
+        let model = Board::by_fidoo(fidoo.keyboard)?;
+        Some(Session { radio: true, fidoo: Some(fidoo), fresh: true, ..Session::new(via, Board::new(model), store.clone()) })
     }
 
     fn obey(&mut self, order: &Order) -> Outcome<Option<Event>> {
@@ -323,11 +359,46 @@ impl Session {
     }
 
     fn read(&mut self) -> Outcome<Snapshot> {
+        if self.radio
+            && let Some(s) = self.recall().map_err(Trouble::Link)?
+        {
+            self.copy = Some(s.clone());
+            return Ok(s);
+        }
         let protocol = self.via.version().map_err(Trouble::Link)?;
         if protocol < OLDEST_PROTOCOL {
             return Err(Trouble::TooOld(protocol));
         }
-        self.read_all(protocol).map_err(Trouble::Link)
+        let s = self.read_all(protocol).map_err(Trouble::Link)?;
+        self.copy = self.radio.then(|| s.clone());
+        Ok(s)
+    }
+
+    /// Reading all of it through the dongle takes half a minute. So the keyboard tells the digests of what it holds,
+    /// and what has not changed since the last time comes from the copy.
+    fn recall(&mut self) -> Result<Option<Snapshot>> {
+        let last = self.copy.clone().or_else(|| self.store.last_seen(self.board.id)).filter(|s| s.fits(&self.board));
+        let (Some(mut s), Some(mut fidoo)) = (last, self.fidoo.filter(Fidoo::answers_by_radio)) else { return Ok(None) };
+        if !std::mem::take(&mut self.fresh) {
+            self.via.state(&mut fidoo)?;
+            self.fidoo = Some(fidoo);
+        }
+        let held = self.via.digest()?;
+        if digest(s.layers.iter().flatten().flat_map(|c| c.to_be_bytes())) != held.keys {
+            s.layers = self.via.read_keymap(s.layers.len(), self.board.cells())?;
+        }
+        if digest(s.macros.iter().copied()) != held.macros {
+            s.macros = self.via.read_macros()?;
+        }
+        self.pictures = Default::default();
+        if digest(s.pictures.concat()) == held.pictures {
+            self.pictures.iter_mut().zip(&s.pictures).for_each(|(known, p)| *known = Some(p.clone()));
+        }
+        s.pictures = self.all_pictures()?;
+        self.lights = held.lights.map(|[brightness, effect, speed, hue, sat]| Some(Light { brightness, effect, speed, hue, sat }));
+        [s.light, s.lamp] = self.lights;
+        (s.date, s.version, s.fidoo) = (now(), None, Some(fidoo));
+        Ok(Some(s))
     }
 
     fn read_all(&mut self, protocol: u16) -> Result<Snapshot> {
@@ -438,15 +509,12 @@ impl Session {
     fn set_picture(&mut self, slot: u8, bytes: &[u8]) -> Result<()> {
         let Some(known) = self.pictures.get_mut(slot as usize) else { return Ok(()) };
         // Until all of it has arrived, nothing is known for sure.
-        let was = known.take().filter(|k| k.len() == bytes.len());
+        let was = known.take();
         if bytes.is_empty() {
             self.via.drop_picture(slot)?;
         }
-        for (n, part) in bytes.chunks(PICTURE_PART).enumerate() {
-            let at = n * PICTURE_PART;
-            if was.as_ref().is_none_or(|w| w[at..at + part.len()] != *part) {
-                self.via.set_picture(slot, at, part)?;
-            }
+        for (at, part) in changes(bytes, was.as_deref(), PICTURE_PART) {
+            self.via.set_picture(slot, at, part)?;
         }
         *known = Some(bytes.to_vec());
         Ok(())
@@ -488,10 +556,11 @@ impl Session {
                 Err(e) => return Err(Trouble::Link(e)),
             }
         }
-        if let Some(m) = macros.filter(|m| m.len() == expected.macros.len()) {
-            self.via.write_macros(m).map_err(Trouble::Link)?;
+        if let Some(m) = macros.filter(|m| m.len() == expected.macros.len() && **m != expected.macros) {
+            self.via.write_macros(m, Some(&expected.macros)).map_err(Trouble::Link)?;
             expected.macros = m.to_vec();
         }
+        self.copy = self.radio.then(|| expected.clone());
         let fresh = self.read()?;
         let wrong = expected.places().filter(|p| expected.get(*p) != fresh.get(*p)).count()
             + (expected.macros != fresh.macros) as usize;
@@ -667,6 +736,57 @@ mod tests {
         assert_eq!(m.fidoo.map(|f| (f.dark, f.sleep)), Some((1, 60)));
     }
 
+    /// The way through the lamps, where every byte costs time: what is known already is not read again.
+    #[test]
+    fn through_the_dongle_only_the_news_is_read() {
+        use crate::lamps::tests::Air;
+        let demo = DemoKeyboard::new(Model::Qk61V2).with_fidoo();
+        demo.memory.lock().unwrap().pictures[5] = vec![3; 196];
+        let store = temporary("radio");
+        let mut cable = Session::new(Via::new(Box::new(demo.clone())), Board::new(Model::Qk61V2), store.clone());
+        let known = cable.read().unwrap();
+        let air = Air::new(demo.clone());
+        let enter = || Session::by_radio(Via::new(Box::new(Lamps::new(air.clone()))), &store).unwrap();
+        let steps = |s: &mut Session, what: &dyn Fn(&mut Session)| {
+            let before = air.far().shown.len();
+            what(s);
+            air.far().shown.len() - before
+        };
+        let same = |a: &Snapshot, b: &Snapshot| {
+            assert_eq!((&a.layers, &a.macros, &a.pictures), (&b.layers, &b.macros, &b.pictures));
+            assert_eq!((a.light, a.lamp, a.fidoo), (b.light, b.lamp, b.fidoo));
+        };
+
+        // Nobody has seen this keyboard before.
+        let mut s = enter();
+        let long = steps(&mut s, &|s| same(&s.read().unwrap(), &known));
+        drop(s);
+        store.remember(&known).unwrap();
+        let mut s = enter();
+        let short = steps(&mut s, &|s| same(&s.read().unwrap(), &known));
+        assert!(long > 1000 && short < 30, "{long} and {short} changes of the lamps");
+
+        // One key and one macro.
+        let key = Place { layer: 1, spot: Spot::Cell(20) };
+        let mut macros = known.macros.clone();
+        macros[70] = b'x';
+        let write = steps(&mut s, &|s| {
+            let fresh = s.write(&[(key, 0x1234)], Some(&macros), true).unwrap();
+            assert_eq!((fresh.get(key), &fresh.macros), (Some(0x1234), &macros));
+        });
+        assert!(write < 220, "{write} changes of the lamps");
+        assert_eq!(store.backups("qk61-v2").len(), 1);
+        assert_eq!(demo.memory.lock().unwrap().layers[1][20], 0x1234);
+
+        // Somebody changes the keyboard over the cable, on another computer.
+        demo.memory.lock().unwrap().layers[3][7] = 0x4321;
+        demo.memory.lock().unwrap().pictures.swap(5, 6);
+        demo.memory.lock().unwrap().light[3 * 4 + 1] = [101, 0];
+        let news = s.read().unwrap();
+        assert_eq!((news.layers[3][7], news.light.unwrap().effect), (0x4321, 101));
+        assert_eq!((news.picture(5).len(), news.picture(6)), (0, &[3u8; 196][..]));
+    }
+
     #[test]
     fn the_keys_get_as_bright_as_asked_whatever_scale_the_firmware_takes() {
         use crate::demo::Scale::*;
@@ -733,8 +853,8 @@ mod tests {
         let Some((_finder, mut s, copy, now, keys, macros)) = back() else { return };
         println!("firmware {} instead of {:?}", crate::firmware::dotted(s.version.unwrap()), copy.version);
         if let Some(f) = now.fidoo {
-            let (place, size, unanswered) = s.via.inside().unwrap();
-            println!("{f:?}\nprogram at {place:#x}, {size} bytes, up to {:#x}, {unanswered} unanswered", place + size);
+            let (place, size) = s.via.inside().unwrap();
+            println!("{f:?}\nprogram at {place:#x}, {size} bytes, up to {:#x}", place + size);
         }
         println!("backlight {:?}\n     was  {:?}\nstrip     {:?}\n     was  {:?}", now.light, copy.light, now.lamp, copy.lamp);
         println!("{} keys are not as before, macros are {}", keys.len(), if macros.is_some() { "not either" } else { "as before" });

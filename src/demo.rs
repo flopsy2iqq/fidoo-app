@@ -3,7 +3,7 @@
 
 use crate::board::{Board, Model};
 use crate::engine::{LAMP_MODES, MODES, MOTIONS, Picture};
-use crate::via::{Fidoo, PACKET, Result, Transport, channel, extra};
+use crate::via::{Fidoo, PACKET, Result, Transport, channel, digest, extra};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -79,6 +79,8 @@ impl DemoKeyboard {
     pub fn with_fidoo(self) -> Self {
         let mut m = self.memory.lock().unwrap();
         m.fidoo = Some(Fidoo {
+            protocol: 2,
+            keyboard: 1,
             modes: MODES.len() as u8,
             lamp_modes: LAMP_MODES.len() as u8,
             motions: MOTIONS.len() as u8,
@@ -123,13 +125,24 @@ impl Memory {
     fn extra(&self, id: u8, out: &mut [u8]) -> bool {
         let Some(f) = self.fidoo else { return false };
         match id {
-            // The number of the keyboard is not checked over the cable.
             extra::HELLO => out[..11].copy_from_slice(&[
-                1, 1, f.modes, f.lamp_modes, f.motions, f.slots, f.build[0], f.build[1], f.build[2], 0, f.storable as u8,
+                f.protocol, f.keyboard, f.modes, f.lamp_modes, f.motions, f.slots, f.build[0], f.build[1], f.build[2], 0, f.storable as u8,
             ]),
             extra::STATE => {
                 let drawn = self.pictures.iter().rev().fold(0, |mask, p| mask << 1 | !p.is_empty() as u8);
                 out[..7].copy_from_slice(&[f.battery, f.charging as u8, f.link, drawn, f.dark, f.sleep, (f.mac == Some(true)) as u8]);
+            }
+            extra::DIGEST => {
+                let sums = [
+                    digest(self.layers.iter().flatten().flat_map(|c| c.to_be_bytes())),
+                    digest(self.macros.iter().copied()),
+                    digest(self.pictures.concat()),
+                ];
+                out[..12].copy_from_slice(sums.map(u32::to_le_bytes).as_flattened());
+                for (n, ch) in [3, 2].into_iter().enumerate() {
+                    let [brightness, effect, speed, colour] = [0, 1, 2, 3].map(|i| self.light[ch * 4 + i]);
+                    out[12 + n * 5..][..5].copy_from_slice(&[brightness[0], effect[0], speed[0], colour[0], colour[1]]);
+                }
             }
             extra::PICTURE => {
                 let (at, n) = (u16::from_le_bytes([out[1], out[2]]) as usize, out[3] as usize);
@@ -273,7 +286,7 @@ mod tests {
         for (i, b) in data[..200].iter_mut().enumerate() {
             *b = (i % 250) as u8 + 1;
         }
-        v.write_macros(&data).unwrap();
+        v.write_macros(&data, None).unwrap();
         assert_eq!(demo.memory.lock().unwrap().macros, data);
     }
 
