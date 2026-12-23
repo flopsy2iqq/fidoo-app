@@ -5,6 +5,7 @@ use crate::drawing::{Drawing, SLOTS};
 use crate::engine::Rgb;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -151,14 +152,28 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
 
-/// Writes to a neighbour file first, so a crash cannot leave a half-written one.
 pub fn write<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+    put(path, &serde_json::to_vec(value)?)
+}
+
+/// Writes to a neighbour file first and gives it the name once the disk really has it. The system likes to put that
+/// off, and a power cut in between leaves a file of the right length with nothing but zeros in it.
+pub fn put(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if fs::read(path).is_ok_and(|now| now == bytes) {
+        return Ok(());
     }
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
     let temp = path.with_extension("tmp");
-    fs::write(&temp, serde_json::to_vec(value)?)?;
-    fs::rename(&temp, path)
+    let mut file = fs::File::create(&temp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temp, path)?;
+    // The name counts as well. Not every file system can be asked for that, and the bytes are safe by now.
+    let named = if cfg!(windows) { fs::OpenOptions::new().write(true).open(path) } else { fs::File::open(dir) };
+    let _ = named.and_then(|f| f.sync_all());
+    Ok(())
 }
 
 const DATE: &str = "%Y-%m-%d %H:%M:%S";
@@ -171,6 +186,26 @@ pub fn now() -> String {
 pub fn is_fresh(date: &str) -> bool {
     let age = chrono::NaiveDateTime::parse_from_str(date, DATE).map(|d| chrono::Local::now().naive_local() - d);
     age.is_ok_and(|a| a < chrono::TimeDelta::days(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_are_replaced_as_a_whole_and_damaged_copies_are_not_offered() {
+        let store = temporary("files");
+        let path = store.dir().join("sub").join("file.json");
+        for text in ["first", "second, longer", "3"] {
+            write(&path, &text).unwrap();
+            assert_eq!(read::<String>(&path).unwrap(), text);
+        }
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "nothing else stays behind");
+        fs::create_dir_all(store.backup_dir()).unwrap();
+        fs::write(store.backup_dir().join("qk61-v2_2026-12-23-17-13-26.json"), [0; 1920]).unwrap();
+        assert!(store.backups("qk61-v2").is_empty());
+        fs::remove_dir_all(store.dir()).unwrap();
+    }
 }
 
 #[cfg(test)]

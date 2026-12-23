@@ -71,7 +71,7 @@ impl Image {
             return Ok(path);
         }
         let firmware = self.unpack(download(&self.url)?)?;
-        std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, &firmware)).map_err(|e| e.to_string())?;
+        crate::store::put(&path, &firmware).map_err(|e| e.to_string())?;
         if self.ready(&path) { Ok(path) } else { Err("saved file is damaged".into()) }
     }
 

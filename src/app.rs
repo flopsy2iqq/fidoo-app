@@ -315,7 +315,7 @@ impl App {
         }
     }
 
-    /// Writes settings and drawings to the disk once the user has stopped changing them.
+    /// Writes settings, drawings and the draft to the disk once the user has stopped changing them.
     pub fn keep_soon(&mut self) {
         self.save_files = Some(Instant::now() + Duration::from_millis(800));
     }
@@ -484,6 +484,10 @@ impl App {
             self.link = Link::Nothing;
             return;
         };
+        // What is not on the disk yet may belong to another keyboard.
+        if self.save_files.is_some() {
+            self.save_all();
+        }
         let same = self.work.as_ref().filter(|w| w.board.model == board.model);
         let before = same.map(|w| w.draft.base().clone()).or_else(|| self.store.last_seen(board.id));
         if let Err(e) = self.store.remember(&s) {
@@ -545,17 +549,22 @@ impl App {
         }
     }
 
-    /// Writes settings and drawings to the disk.
+    /// Writes settings, drawings and the draft to the disk.
     fn save_all(&mut self) {
         self.save_files = None;
         self.keep_settings();
-        let saved = self.work.as_ref().map_or(Ok(()), |w| self.store.save_drawings(w.board.id, &w.drawings));
-        if let Err(e) = saved {
+        let Some(w) = &self.work else { return };
+        let drawings = self.store.save_drawings(w.board.id, &w.drawings);
+        let draft = if self.demo.is_none() { self.store.save_edits(w.board.id, &self.kept_edits) } else { Ok(()) };
+        if let Err(e) = drawings {
             self.say(&format!("{} {e}", tr("Рисунки не сохранились:", "The drawings were not saved:")), true);
+        }
+        if let Err(e) = draft {
+            self.say(&format!("{} {e}", tr("Черновик не сохранился:", "The draft was not saved:")), true);
         }
     }
 
-    /// The window is closing. What was waiting for the user to stop moving sliders gets done now.
+    /// The keyboard or the window is about to go. What was waiting for the user to stop moving sliders gets done now.
     pub fn finish(&mut self) {
         if self.save_files.is_some() {
             self.save_all();
@@ -591,11 +600,9 @@ impl App {
         }
         if let Some(w) = &self.work {
             let edits = w.draft.edits();
-            if edits != self.kept_edits && self.demo.is_none() {
-                if let Err(e) = self.store.save_edits(w.board.id, &edits) {
-                    self.say(&format!("{} {e}", tr("Черновик не сохранился:", "The draft was not saved:")), true);
-                }
+            if edits != self.kept_edits {
                 self.kept_edits = edits;
+                self.keep_soon();
             }
         }
         if let Some((shot, frames)) = &mut self.shot {
@@ -697,6 +704,7 @@ impl App {
 
     /// Starts over with the real keyboard or with an example.
     fn switch(&mut self, ctx: &egui::Context, demo: Option<Example>) {
+        self.finish();
         let store = if demo.is_some() { demo_store() } else { Store::open() };
         *self = App::new(ctx, store, demo, None);
     }
