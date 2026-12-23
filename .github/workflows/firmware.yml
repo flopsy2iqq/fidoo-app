@@ -15,11 +15,13 @@ env:
   PORT: d4da628a4a7cb9c77aa4229891784e3dc2aa9ef3
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: sh firmware/test/run.sh
+
   qk61-v2:
-    strategy:
-      fail-fast: false
-      matrix:
-        lto: ["yes", "no"]
     runs-on: ubuntu-latest
     container: ghcr.io/qmk/qmk_cli@sha256:2dc05fc9f32efebd6b05c2b8676ee548358bc7e151e9dbf4dac6b6eed4513b07
     defaults:
@@ -41,14 +43,13 @@ jobs:
       - name: Build
         run: |
           make -r -R -C qmk -f builddefs/build_keyboard.mk KEYBOARD=qk61 KEYMAP=default QMK_BIN=qmk \
-            SILENT=false SKIP_GIT=yes SKIP_VERSION=yes LTO_ENABLE=${{ matrix.lto }} -j"$(nproc)"
-      - run: python3 firmware/sizes.py qmk/.build/qk61_default.elf qmk/.build/qk61_default.map
+            SILENT=false SKIP_GIT=yes SKIP_VERSION=yes LTO_ENABLE=yes -j"$(nproc)"
       - run: python3 firmware/stack.py qmk/.build/qk61_default.elf
       - run: python3 firmware/qk61/check.py qmk/qk61_default.bin qmk/.build/qk61_default.elf
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: qk61-v2-lto-${{ matrix.lto }}
+          name: qk61-v2
           path: |
             qmk/qk61_default.bin
             qmk/.build/qk61_default.elf

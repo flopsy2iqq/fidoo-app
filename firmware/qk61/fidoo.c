@@ -46,11 +46,12 @@ static bool     loader_due;
 
 /* ------------------------------------------------------------------------------------------ the store */
 
-/* Below the emulated EEPROM there is free flash memory; six of its pages are used. All these addresses count
+/* Below the emulated EEPROM there is free flash memory; ten of its pages are used. All these addresses count
  * from the start of the flash memory, where the loader sits. The running program sees itself at 0 instead. */
 #define STORE_PAGE 0x200u
-#define DRAWINGS 0x1B200u /* four pages with two drawings each */
+#define DRAWINGS 0x1AA00u /* eight pages with a drawing each */
 #define RECORDS 0x1BA00u  /* two pages with eight records of settings each */
+#define STORE_END 0x1BE00u
 #define RECORD_COUNT 16
 #define SLOTS 8
 #define SLOT_SIZE 256u
@@ -73,7 +74,8 @@ typedef struct {
     light_rgb own[LIGHT_LAMPS];
     uint8_t   length;
     uint8_t   text[LIGHT_TEXT];
-    uint8_t   spare[8];
+    uint8_t   spare[7];
+    uint8_t   end;         /* is written last, so it tells that the record is whole */
 } settings_t;
 
 _Static_assert(sizeof(settings_t) == 64, "a record takes 64 bytes");
@@ -91,6 +93,7 @@ static const settings_t fresh = {
     .own        = {{255, 0, 0}, {255, 255, 255}, {0, 0, 255}},
     .length     = 5,
     .text       = {6, 9, 4, 15, 15}, /* FIDOO */
+    .end        = 0x5A,
 };
 
 static settings_t settings;
@@ -124,7 +127,7 @@ static uint8_t checksum(const void *from, uint16_t size) {
     return sum;
 }
 
-static bool blank(uint32_t address, uint16_t size) {
+static bool blank(uint32_t address, uint32_t size) {
     const uint32_t *words = stored(address);
     for (; size; size -= 4) {
         if (*words++ != 0xFFFFFFFF) return false;
@@ -143,6 +146,7 @@ static void settle(void) {
 
 static void erase(uint32_t address) {
     md_fc_ControlTypeDef job = {.SAddr = address, .SAddrC = ~address};
+    if (blank(address, STORE_PAGE)) return;
     __disable_irq();
     md_fc_unlock();
     md_fc_page_erase(&job);
@@ -161,48 +165,12 @@ static void program(uint32_t address, const uint32_t *words, uint16_t size) {
     }
 }
 
-static uint32_t slot_address(uint8_t slot) { return DRAWINGS + slot * SLOT_SIZE; }
+static uint32_t slot_address(uint8_t slot) { return DRAWINGS + slot * STORE_PAGE; }
 
 static uint8_t seal_of(const uint8_t *slot) { return checksum(slot, SLOT_SIZE - 1); }
 
 static bool sealed(const uint8_t *slot) {
     return slot[SLOT_SIZE - 4] == (MARK & 0xFF) && slot[SLOT_SIZE - 3] == MARK >> 8 && slot[SLOT_SIZE - 1] == seal_of(slot);
-}
-
-/* Puts the canvas into its slot, or empties the slot. Two drawings share a page, so the other one is written again. */
-static void write_slot(uint8_t slot, bool keep) {
-    const uint32_t mine = slot_address(slot), theirs = slot_address(slot ^ 1);
-    uint32_t       other[SLOT_SIZE / 4];
-    if (!storable) return;
-    if (keep) {
-        canvas.bytes[SLOT_SIZE - 4] = MARK & 0xFF;
-        canvas.bytes[SLOT_SIZE - 3] = MARK >> 8;
-        canvas.bytes[SLOT_SIZE - 1] = seal_of(canvas.bytes);
-        if (!memcmp(canvas.bytes, stored(mine), SLOT_SIZE)) return;
-    }
-    memcpy(other, stored(theirs), SLOT_SIZE);
-    settle();
-    erase(mine & ~(STORE_PAGE - 1));
-    if (keep) program(mine, canvas.words, SLOT_SIZE);
-    if (sealed((const uint8_t *)other)) program(theirs, other, SLOT_SIZE);
-}
-
-static void save_canvas(void) {
-    if (canvas_changed) write_slot(canvas_slot, true);
-    canvas_changed = false;
-}
-
-static void open_canvas(uint8_t slot) {
-    if (canvas_slot == slot) return;
-    save_canvas();
-    if (!storable && canvas_slot != NOTHING) drawn &= ~(1 << canvas_slot); /* there was no room for it */
-    memset(&canvas, 0, sizeof canvas);
-    if (storable && (drawn >> slot & 1)) {
-        memcpy(canvas.bytes, stored(slot_address(slot)), SLOT_SIZE);
-    } else {
-        canvas.picture.under = LIGHT_NONE;
-    }
-    canvas_slot = slot;
 }
 
 static uint8_t check_of(const settings_t *s) { return checksum(&s->number, sizeof *s - offsetof(settings_t, number)); }
@@ -230,19 +198,61 @@ static void save_settings(void) {
     }
 }
 
+/* Puts the canvas into its slot, or empties the slot. */
+static void write_slot(uint8_t slot, bool keep) {
+    const uint32_t address = slot_address(slot);
+    if (!storable) return;
+    if (record_place == NOTHING) save_settings(); /* from a record the next start sees whose memory this is */
+    if (keep) {
+        canvas.bytes[SLOT_SIZE - 4] = MARK & 0xFF;
+        canvas.bytes[SLOT_SIZE - 3] = MARK >> 8;
+        canvas.bytes[SLOT_SIZE - 1] = seal_of(canvas.bytes);
+        if (!memcmp(canvas.bytes, stored(address), SLOT_SIZE)) return;
+    }
+    settle();
+    erase(address);
+    if (keep) program(address, canvas.words, SLOT_SIZE);
+}
+
+static void save_canvas(void) {
+    if (canvas_changed) write_slot(canvas_slot, true);
+    canvas_changed = false;
+}
+
+static void open_canvas(uint8_t slot) {
+    if (canvas_slot == slot) return;
+    save_canvas();
+    if (!storable && canvas_slot != NOTHING) drawn &= ~(1 << canvas_slot); /* there was no room for it */
+    memset(&canvas, 0, sizeof canvas);
+    if (storable && (drawn >> slot & 1)) {
+        memcpy(canvas.bytes, stored(slot_address(slot)), SLOT_SIZE);
+    } else {
+        canvas.picture.under = LIGHT_NONE;
+    }
+    canvas_slot = slot;
+}
+
 static void load(void) {
     settings = fresh;
     storable = image_size() + BASE <= DRAWINGS;
     if (!storable) return;
     for (uint8_t place = 0; place < RECORD_COUNT; place++) {
         const settings_t *r = stored(RECORDS + place * sizeof settings);
-        if (r->mark != MARK || r->version != fresh.version || r->check != check_of(r)) continue;
+        if (r->mark != MARK || r->version != fresh.version || r->end != fresh.end || r->check != check_of(r)) continue;
         if (record_place == NOTHING || r->number > settings.number) {
             settings     = *r;
             record_place = place;
         }
     }
     if (settings.length > LIGHT_TEXT) settings.length = 0;
+    if (record_place == NOTHING) {
+        /* The first start. If these pages are not empty they belong to somebody else and are left alone. A record
+         * whose writing was cut off is no stranger. */
+        for (uint32_t page = DRAWINGS; page < STORE_END; page += STORE_PAGE) {
+            if (!blank(page, STORE_PAGE) && *(const uint16_t *)stored(page) != MARK) storable = false;
+        }
+        return;
+    }
     for (uint8_t slot = 0; slot < SLOTS; slot++) {
         if (sealed(stored(slot_address(slot)))) drawn |= 1 << slot;
     }
