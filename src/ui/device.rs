@@ -270,8 +270,8 @@ impl App {
         }
         if inside.is_none() {
             muted(ui, tr(
-                "Сборка пробная: на модели клавиатуры она проверена, на настоящей её ещё не запускали. Если что-то пойдёт не так, заводская прошивка ставится так же: загрузчик клавиатуры остаётся на месте.",
-                "This is a trial build: it has been tested on a model of the keyboard, but not on a real one yet. If something goes wrong, the factory firmware goes in the same way, because the keyboard's loader stays in place.",
+                "Сборка пробная: на модели клавиатуры она проверена, на настоящей её ещё не запускали. Если что-то пойдёт не так, заводская прошивка ставится так же: загрузчик клавиатуры остаётся на месте. В худшем случае его придётся открыть кнопкой сброса на плате, под корпусом.",
+                "This is a trial build: it has been tested on a model of the keyboard, but not on a real one yet. If something goes wrong, the factory firmware goes in the same way, because the keyboard's loader stays in place. At worst, you have to take the case off and open the loader with the reset button on the circuit board.",
             ));
         }
         match Image::own() {
@@ -416,8 +416,8 @@ fn flash_steps(ui: &mut Ui, path: &Path, by_order: bool, can_open: bool) -> bool
         });
     }
     muted(ui, tr(
-        "Порядок взят из описания открытой прошивки для QK61 V2. Пока диск виден, кабель не вынимайте. Если потом не отвечает донгл, удерживайте Fn и R около трёх секунд, и клавиатура свяжется с ним заново.",
-        "The steps come from the open QK61 V2 firmware project. Do not unplug the cable while the drive is visible. If the dongle does not answer afterwards, hold Fn and R for about three seconds to pair again.",
+        "Порядок взят из описания открытой прошивки для QK61 V2. Пока диск виден, кабель не вынимайте. Если с Esc диск не появляется, загрузчик открывает кнопка сброса на обратной стороне платы. Если потом не отвечает донгл, удерживайте Fn и R около трёх секунд, и клавиатура свяжется с ним заново.",
+        "The steps come from the open QK61 V2 firmware project. Do not unplug the cable while the drive is visible. If no drive appears with Esc, the reset button on the back of the circuit board opens the loader. If the dongle does not answer afterwards, hold Fn and R for about three seconds to pair again.",
     ));
     ui.add_space(4.0);
     ui.horizontal(|ui| {

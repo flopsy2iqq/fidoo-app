@@ -23,6 +23,8 @@ Fidoo App does both on its Keyboard page: it fetches the right file, compares it
 
 The loader that shows this drive is not part of the firmware and stays as it is, so the factory's file goes in the same way.
 
+Esc works as long as the firmware runs, because the firmware looks at it and starts the loader. If the keyboard is dead after flashing, the reset button on the back of the circuit board opens the loader. The description of the open port names this button; for it the case has to come off.
+
 ## How it is checked
 
 There is no keyboard in the loop, so everything else is:

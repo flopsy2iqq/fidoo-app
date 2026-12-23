@@ -1,3 +1,5 @@
+**Новое в 0.1.2.** Перед прошивкой программа говорит и о запасном пути: если клавиатура не запустится, загрузчик откроет кнопка сброса на плате. Окно для Linux проверяется при каждой сборке.
+
 **Новое в 0.1.1.** Программа сама узнаёт по раскладке QK61 V2, заводская прошивка в ней 2024 или 2026 года. От этого зависит, что делают клавиши связи, сна и индикатора, раньше год нужно было выбирать самому.
 
 Fidoo App настраивает клавиатуры CIDOO QK61 V1, QK61 V2 и QK75:
@@ -22,6 +24,8 @@ Fidoo App настраивает клавиатуры CIDOO QK61 V1, QK61 V2 и 
 | `fidoo-firmware-qk61-v2-source.tar.gz` | Исходники прошивки |
 
 ---
+
+**New in 0.1.2:** before flashing, the app also tells about the way out if the keyboard does not start: the reset button on the circuit board opens the loader. Every build now checks the window on Linux.
 
 **New in 0.1.1:** the app recognises by the keymap whether a QK61 V2 has the factory firmware of 2024 or of 2026. It decides what the connection, sleep and indicator keys do, and you had to pick the year yourself before.
 
