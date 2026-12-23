@@ -254,4 +254,26 @@ mod tests {
         println!("{found:?}, {each:?} per look");
         assert!(each < Duration::from_millis(100));
     }
+
+    /// Opens the way through the dongle, lights the lamps as they are anyway and listens for a moment. The keyboard
+    /// behind it is not asked for anything. `cargo test the_dongle_opens -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn the_dongle_opens() {
+        let mut finder = Finder::new().unwrap();
+        let Found::Dongle { door: Some(door) } = finder.look().unwrap() else { panic!("no dongle, or the keyboard is on the cable") };
+        println!("{door:#?}");
+        let lamps = door.keyboards.iter().map(|(path, report)| Lamp::open(&finder.api, path, *report).unwrap()).collect();
+        let mut radio = Radio { lamps, media: finder.api.open_path(&door.media).unwrap() };
+        let times = [(); 10].map(|()| {
+            let start = Instant::now();
+            let locks = radio.locks();
+            let asked = start.elapsed();
+            radio.show(locks).unwrap();
+            (locks, asked, start.elapsed() - asked)
+        });
+        println!("locks, time to ask for them, time to light the lamps: {times:?}");
+        let start = Instant::now();
+        println!("heard {:?} in {:?}", radio.code(Duration::from_millis(200)).unwrap(), start.elapsed());
+    }
 }

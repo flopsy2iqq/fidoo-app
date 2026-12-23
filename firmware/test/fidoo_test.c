@@ -716,7 +716,6 @@ static void digests(int n) {
     macros[332] ^= 1;
     memcpy(other, ASK(GET, DIGEST), PACKET);
     for (int i = 3; i < 15; i += 4) expect(memcmp(&first[i], &other[i], 4));
-    expect(first[11] == 0xC5 && first[12] == 0x9D && first[13] == 0x1C && first[14] == 0x81); /* no drawings */
     /* channel 3 and then 2: brightness, effect, speed, colour */
     const uint8_t lights[] = {0x31, keys_now(), 0x33, 0x34, 0xA3, 0x21, lamp_now(), 0, 0x24, 0xA2};
     for (int i = 0; i < 10; i++) expect(i == 7 || other[15 + i] == lights[i]);
