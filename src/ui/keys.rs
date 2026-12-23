@@ -181,7 +181,9 @@ impl App {
                 });
             });
             ui.add_space(36.0);
+            let rest = ui.available_width();
             ui.vertical(|ui| {
+                ui.set_max_width(rest);
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 self.picker(ui, work);
             });
@@ -280,8 +282,8 @@ impl App {
     fn picker(&mut self, ui: &mut Ui, work: &mut Work) {
         let names = work.names();
         let mut chosen = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 18.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(15.0, 0.0);
             for g in Group::ALL.into_iter().filter(|g| !names.is_empty(*g)) {
                 if tab(ui, g.name(), self.keys.group == g && self.keys.query.is_empty(), 13.5).clicked() {
                     self.keys.group = g;

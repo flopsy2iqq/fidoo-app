@@ -20,6 +20,9 @@ use board::Board;
 use eframe::egui;
 use store::Store;
 
+/// Everything still fits into a window of this size.
+const SMALLEST: [f32; 2] = [1080.0, 700.0];
+
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     let after = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str);
@@ -48,8 +51,8 @@ fn main() -> eframe::Result {
         .with_title("Fidoo App")
         .with_app_id("fidoo-app")
         .with_icon(icon)
-        .with_inner_size([1160.0, 820.0])
-        .with_min_inner_size([1000.0, 700.0]);
+        .with_inner_size(if args.iter().any(|a| a == "--small") { SMALLEST } else { [1160.0, 820.0] })
+        .with_min_inner_size(SMALLEST);
     let options = eframe::NativeOptions { viewport: window, ..Default::default() };
     eframe::run_native("Fidoo App", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx, store, demo, shot)))))
 }
