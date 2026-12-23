@@ -161,6 +161,17 @@ impl Picture {
         [self.motion, self.under].iter().chain(&self.painted).chain(self.keys[..keys].as_flattened()).copied().collect()
     }
 
+    /// The other way round. Bytes of another length are from another keyboard, or there is no drawing.
+    pub fn from_bytes(bytes: &[u8], keys: usize) -> Option<Picture> {
+        let mut picture = Picture::default();
+        let (head, colours) = bytes.split_at_checked(2 + picture.painted.len())?;
+        [picture.motion, picture.under] = [head[0], head[1]];
+        picture.painted.copy_from_slice(&head[2..]);
+        picture.keys.get_mut(..keys)?.as_flattened_mut().get_mut(..colours.len())?.copy_from_slice(colours);
+        (keys..KEYS).for_each(|i| picture.set(i, None));
+        (colours.len() == keys * 3).then_some(picture)
+    }
+
     pub fn set(&mut self, key: usize, colour: Option<Rgb>) {
         let bit = 1 << (key % 8);
         self.painted[key / 8] = if colour.is_some() { self.painted[key / 8] | bit } else { self.painted[key / 8] & !bit };

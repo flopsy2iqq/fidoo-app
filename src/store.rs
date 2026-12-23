@@ -24,6 +24,20 @@ pub struct Settings {
     pub text: Option<String>,
     /// The three colours of the indicator, from top to bottom.
     pub own: Option<[Rgb; 3]>,
+    pub flashing: Option<Flashing>,
+}
+
+/// What to remember while the keyboard gets another firmware, because the keymap may be gone afterwards.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Flashing {
+    /// The copy with the keymap.
+    pub copy: PathBuf,
+    /// When the steps were shown. After a day nobody is flashing any more.
+    pub since: String,
+    /// `Settings::new_firmware` at the time of the copy.
+    pub new_firmware: bool,
+    /// It is the factory's firmware that goes in.
+    pub factory: bool,
 }
 
 #[derive(Clone)]
@@ -147,8 +161,16 @@ pub fn write<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     fs::rename(&temp, path)
 }
 
+const DATE: &str = "%Y-%m-%d %H:%M:%S";
+
 pub fn now() -> String {
-    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+    chrono::Local::now().format(DATE).to_string()
+}
+
+/// Whether this moment was less than a day ago.
+pub fn is_fresh(date: &str) -> bool {
+    let age = chrono::NaiveDateTime::parse_from_str(date, DATE).map(|d| chrono::Local::now().naive_local() - d);
+    age.is_ok_and(|a| a < chrono::TimeDelta::days(1))
 }
 
 #[cfg(test)]

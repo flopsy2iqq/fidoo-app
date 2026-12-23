@@ -1,22 +1,58 @@
-//! Everything about the keyboard itself: connection, copies, charge and sleep, factory firmware.
+//! Everything about the keyboard itself: connection, copies, charge, sleep and firmware.
 
 use super::theme::*;
 use crate::app::{App, Link, Work, open_outside};
 use crate::board::{Board, Model, Vendor};
 use crate::draft::Snapshot;
+use crate::firmware::{Image, own_date};
 use crate::i18n::{is_russian, tr};
+use crate::store::{self, Flashing};
 use crate::worker::Order;
-use crate::{factory, store};
 use eframe::egui::{self, Label, RichText, Ui, vec2};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
+/// Whose firmware is to go into the keyboard.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Fidoo,
+    Factory,
+}
+
+/// The way of one firmware from the internet to the keyboard.
+#[derive(Default)]
+struct Flash {
+    /// The user has said which keyboard it is.
+    understood: bool,
+    download: Option<Receiver<Result<PathBuf, String>>>,
+    failed: Option<String>,
+    file: Option<PathBuf>,
+    /// There is a fresh copy of the keymap, so the steps may be shown.
+    copied: bool,
+    /// The keyboard has been sent into its loader from here. It stops answering then, but the steps stay the same.
+    opened: bool,
+}
+
 #[derive(Default)]
 pub struct DevicePage {
-    download: Option<Receiver<Result<PathBuf, String>>>,
-    firmware: Option<PathBuf>,
-    failed: Option<String>,
-    understood: bool,
+    fidoo: Flash,
+    factory: Flash,
+    /// The firmware that waits for the copy.
+    pub waits: Option<Kind>,
+}
+
+impl DevicePage {
+    fn flash(&mut self, kind: Kind) -> &mut Flash {
+        match kind {
+            Kind::Fidoo => &mut self.fidoo,
+            Kind::Factory => &mut self.factory,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn has(&mut self, kind: Kind, file: &str) {
+        self.flash(kind).file = Some(file.into());
+    }
 }
 
 /// Date without seconds.
@@ -51,7 +87,7 @@ impl App {
             section(ui, tr("Заряд", "Battery"), |ui| charge(ui, work));
             section(ui, tr("Сон", "Sleep"), |ui| self.sleep(ui, work));
             if work.board.fidoo.is_some() {
-                section(ui, tr("Прошивка Fidoo", "Fidoo firmware"), |ui| own_firmware(ui, work));
+                section(ui, tr("Прошивка Fidoo", "Fidoo firmware"), |ui| self.own_firmware(ui, work));
             }
             section(ui, tr("Заводская прошивка", "Factory firmware"), |ui| self.rollback(ui, work));
         });
@@ -64,7 +100,7 @@ impl App {
                 "Отвечает через донгл. Настройки можно менять без кабеля.",
                 "Answers over the dongle. Settings can be changed without a cable.",
             ),
-            Link::Dongle if work.draft.base().fidoo.is_some() => tr(
+            Link::Dongle if self.asleep(work) => tr(
                 "Клавиатура спит. Нажмите на ней любую клавишу, и связь вернётся.",
                 "The keyboard is asleep. Press any key on it to bring it back.",
             ),
@@ -141,7 +177,7 @@ impl App {
     fn load(&mut self, work: &mut Work, path: &Path) {
         match store::read::<Snapshot>(path) {
             Ok(file) if file.fits(&work.board) => {
-                work.draft.load(&file);
+                work.load(&file, self.settings.new_firmware);
                 self.say(tr("Копия открыта в черновике", "The copy is open in the draft"), false);
             }
             Ok(file) if Board::by_id(&file.keyboard).is_some_and(|m| m != work.board.model) => {
@@ -195,6 +231,50 @@ impl App {
         }
     }
 
+    /// What the light engine and the firmware of this project add to the keyboard.
+    fn own_firmware(&mut self, ui: &mut Ui, work: &Work) {
+        let date = |[y, m, d]: [u8; 3]| format!("20{y:02}-{m:02}-{d:02}");
+        let inside = work.draft.base().fidoo;
+        if let Some(f) = inside {
+            ui.label(format!("{} {}", tr("Стоит сборка от", "Installed, built on"), date(f.build)));
+            if !f.storable {
+                muted(ui, tr(
+                    "Место для настроек в памяти клавиатуры занято чужими данными, и Fidoo их не трогает. Режимы и рисунки работают, но забудутся, когда клавиатура останется без питания.",
+                    "The place for settings in the keyboard's memory holds somebody else's data, and Fidoo leaves it alone. Modes and drawings work, but are forgotten when the keyboard loses power.",
+                ));
+            }
+            if f.build >= own_date() {
+                return;
+            }
+            ui.add_space(4.0);
+            ui.label(format!("{} {}", tr("К программе прилагается сборка новее, от", "The app comes with a newer one, built on"), date(own_date())));
+        } else {
+            ui.label(tr(
+                "Замена заводской прошивки: десятки новых режимов, рисунки по клавишам, свой индикатор, заряд в процентах, время сна и настройка через донгл без кабеля.",
+                "A replacement for the factory firmware: dozens of new modes, drawings key by key, an indicator of your own, the charge in percent, sleep times and settings over the dongle without a cable.",
+            ));
+        }
+        if work.board.model != Model::Qk61V2 {
+            muted(ui, tr("Для этой модели её пока нет.", "There is none for this model yet."));
+            return;
+        }
+        if inside.is_none() {
+            muted(ui, tr(
+                "Сборка пробная: на модели клавиатуры она проверена, на настоящей её ещё не запускали. Если что-то пойдёт не так, заводская прошивка ставится так же: загрузчик клавиатуры остаётся на месте.",
+                "This is a trial build: it has been tested on a model of the keyboard, but not on a real one yet. If something goes wrong, the factory firmware goes in the same way, because the keyboard's loader stays in place.",
+            ));
+        }
+        match Image::own() {
+            Some(image) => self.flash(ui, work, Kind::Fidoo, image),
+            None => {
+                muted(ui, tr(
+                    "Прошивка прилагается к готовым файлам программы. Эта собрана из исходников, поэтому ставить ей нечего.",
+                    "The firmware comes with the published files of the app. This one was built from source, so it has nothing to install.",
+                ));
+            }
+        }
+    }
+
     fn rollback(&mut self, ui: &mut Ui, work: &Work) {
         if work.board.model != Model::Qk61V2 {
             ui.label(tr(
@@ -203,60 +283,122 @@ impl App {
             ));
             return;
         }
-        if let Some(rx) = &self.device.download {
-            match rx.try_recv() {
-                Ok(Ok(path)) => (self.device.firmware, self.device.download) = (Some(path), None),
-                Ok(Err(e)) => (self.device.failed, self.device.download) = (Some(e), None),
-                Err(TryRecvError::Disconnected) => self.device.download = None,
-                Err(TryRecvError::Empty) => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(tr("Скачиваю с сайта CIDOO и сверяю…", "Downloading from CIDOO and checking…"));
-                    });
-                    return;
-                }
-            }
-        }
-        if let Some(path) = self.device.firmware.clone() {
-            flash_steps(ui, &path);
-            return;
-        }
         ui.label(tr(
             "Fidoo скачает прошивку с сайта CIDOO, сверит контрольную сумму и покажет, как её поставить. Это файл V0102 от 7 ноября 2024 года, другого для QK61 V2 CIDOO не выложила.",
             "Fidoo downloads the firmware from CIDOO, checks its checksum and shows how to install it. This is V0102 of 7 November 2024, the only one CIDOO published for the QK61 V2.",
         ));
-        muted(ui, tr(
-            "После прошивки раскладка и подсветка сбросятся. Сначала сохраните копию.",
-            "Flashing resets the keymap and the lighting. Save a copy first.",
-        ));
+        self.flash(ui, work, Kind::Factory, Image::factory());
+    }
+
+    /// Download, copy of the keymap, steps: one after the other.
+    fn flash(&mut self, ui: &mut Ui, work: &Work, kind: Kind, image: Image) {
+        let waits = self.device.waits.is_some();
+        let link = self.link;
+        let place = self.device.flash(kind);
+        if let Some(rx) = &place.download {
+            match rx.try_recv() {
+                Ok(Ok(path)) => (place.file, place.download) = (Some(path), None),
+                Ok(Err(e)) => (place.failed, place.download) = (Some(e), None),
+                Err(TryRecvError::Disconnected) => place.download = None,
+                Err(TryRecvError::Empty) => {
+                    busy(ui, tr("Скачиваю и сверяю…", "Downloading and checking…"));
+                    return;
+                }
+            }
+        }
         ui.add_space(4.0);
-        if toggle(ui, tr("У меня именно QK61 V2", "My keyboard is a QK61 V2"), self.device.understood).clicked() {
-            self.device.understood = !self.device.understood;
+        let Some(path) = place.file.clone() else {
+            if toggle(ui, tr("У меня именно QK61 V2", "My keyboard is a QK61 V2"), place.understood).clicked() {
+                place.understood = !place.understood;
+            }
+            let text = match kind {
+                Kind::Fidoo => tr("Скачать прошивку Fidoo", "Download the Fidoo firmware"),
+                Kind::Factory => tr("Скачать заводскую прошивку", "Download the factory firmware"),
+            };
+            if ui.add_enabled_ui(place.understood, |ui| quiet(ui, text)).inner.clicked() {
+                let (tx, rx) = channel();
+                let (dir, ctx) = (self.store.dir().to_owned(), ui.ctx().clone());
+                std::thread::spawn(move || {
+                    // The receiver is gone only when the window is closed.
+                    let _ = tx.send(image.fetch(&dir));
+                    ctx.request_repaint();
+                });
+                (place.download, place.failed) = (Some(rx), None);
+            }
+            if let Some(e) = &place.failed {
+                ui.label(RichText::new(format!("{} {e}", tr("Не вышло:", "Failed:"))).color(RED));
+            }
+            return;
+        };
+        if place.copied {
+            // The Fidoo firmware can open the loader by itself, all others need the Esc key.
+            let can_open = link == Link::Cable && work.draft.base().fidoo.is_some();
+            if flash_steps(ui, &path, can_open || place.opened, can_open) {
+                place.opened = true;
+                self.order(Order::Loader);
+            }
+            return;
         }
-        let get = |ui: &mut Ui| quiet(ui, tr("Скачать заводскую прошивку", "Download the factory firmware"));
-        if ui.add_enabled_ui(self.device.understood, get).inner.clicked() {
-            let (tx, rx) = channel();
-            let (dir, ctx) = (self.store.dir().to_owned(), ui.ctx().clone());
-            std::thread::spawn(move || {
-                // The receiver is gone only when the window is closed.
-                let _ = tx.send(factory::fetch(&dir));
-                ctx.request_repaint();
-            });
-            (self.device.download, self.device.failed) = (Some(rx), None);
+        ui.label(tr("Файл скачан, контрольная сумма совпала.", "The file is here and its checksum matches."));
+        muted(ui, tr(
+            "Прошивка может стереть раскладку. Сначала программа сохранит её свежую копию, а когда клавиатура вернётся, предложит всё восстановить.",
+            "Flashing may erase the keymap. The app first saves a fresh copy of it and offers to restore everything when the keyboard is back.",
+        ));
+        if !link.works() {
+            muted(ui, format!(
+                "{} {}.",
+                tr("Клавиатура сейчас не отвечает, поэтому в копию попадёт раскладка, прочитанная", "The keyboard does not answer now, so the copy gets the keymap read on"),
+                short(&work.draft.base().date),
+            ));
         }
-        if let Some(e) = &self.device.failed {
-            ui.label(RichText::new(format!("{} {e}", tr("Не вышло:", "Failed:"))).color(RED));
+        ui.add_space(4.0);
+        if waits {
+            busy(ui, tr("Сохраняю копию…", "Saving the copy…"));
+        } else if primary(ui, tr("Сохранить копию и показать шаги", "Save the copy and show the steps")).clicked() {
+            if link.works() {
+                self.device.waits = Some(kind);
+                self.order(Order::Backup);
+            } else {
+                match self.store.backup(work.draft.base()) {
+                    Ok(copy) => self.copied(kind, copy),
+                    Err(e) => self.say(&format!("{} {e}", tr("Копия не сохранилась:", "The copy was not saved:")), true),
+                }
+            }
         }
+    }
+
+    /// The copy is safe, so the steps may be shown.
+    pub fn copied(&mut self, kind: Kind, copy: PathBuf) {
+        let (since, new_firmware) = (store::now(), self.settings.new_firmware);
+        self.settings.flashing = Some(Flashing { copy, since, new_firmware, factory: kind == Kind::Factory });
+        self.keep_settings();
+        self.device.flash(kind).copied = true;
     }
 }
 
-fn flash_steps(ui: &mut Ui, path: &Path) {
-    ui.label(tr("Файл скачан, контрольная сумма совпала.", "The file is here and its checksum matches."));
-    let steps = [
-        tr("Отключите кабель и переведите переключатель клавиатуры в режим кабеля.", "Unplug the cable and set the keyboard's switch to cable mode."),
-        tr("Удерживая Esc, подключите кабель. В системе появится новый диск.", "Hold Esc and plug the cable in. A new drive appears."),
-        tr("Скопируйте файл прошивки на этот диск. Клавиатура перезапустится сама.", "Copy the firmware file to that drive. The keyboard restarts by itself."),
-    ];
+fn busy(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.label(text);
+    });
+}
+
+/// Explains how to put the file into the keyboard. Returns true when the user asks for the loader.
+fn flash_steps(ui: &mut Ui, path: &Path, by_order: bool, can_open: bool) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let copy = format!("{} {name}. {}", tr("Скопируйте на этот диск файл", "Copy this file to that drive:"), tr("Клавиатура перезапустится сама.", "The keyboard restarts by itself."));
+    let mut steps: Vec<&str> = if by_order {
+        vec![tr("Нажмите «Открыть загрузчик». В системе появится новый диск.", "Click “Open the loader”. A new drive appears.")]
+    } else {
+        vec![
+            tr("Отключите кабель и переведите переключатель клавиатуры в режим кабеля.", "Unplug the cable and set the keyboard's switch to cable mode."),
+            tr("Удерживая Esc, подключите кабель. В системе появится новый диск.", "Hold Esc and plug the cable in. A new drive appears."),
+        ]
+    };
+    steps.extend([
+        &copy,
+        tr("Программа увидит клавиатуру и, если раскладка пропала, предложит вернуть её из копии.", "The app sees the keyboard and, if the keymap is gone, offers to bring it back from the copy."),
+    ]);
     for (n, step) in (1..).zip(steps) {
         ui.horizontal_top(|ui| {
             ui.label(RichText::new(n.to_string()).font(strong(14.0)));
@@ -264,15 +406,20 @@ fn flash_steps(ui: &mut Ui, path: &Path) {
         });
     }
     muted(ui, tr(
-        "Порядок взят из описания открытой прошивки для QK61 V2. Пока диск виден, кабель не вынимайте.",
-        "The steps come from the open QK61 V2 firmware project. Do not unplug the cable while the drive is visible.",
+        "Порядок взят из описания открытой прошивки для QK61 V2. Пока диск виден, кабель не вынимайте. Если потом не отвечает донгл, удерживайте Fn и R около трёх секунд, и клавиатура свяжется с ним заново.",
+        "The steps come from the open QK61 V2 firmware project. Do not unplug the cable while the drive is visible. If the dongle does not answer afterwards, hold Fn and R for about three seconds to pair again.",
     ));
     ui.add_space(4.0);
-    if quiet(ui, tr("Показать файл", "Show the file")).clicked()
-        && let Some(dir) = path.parent()
-    {
-        open_outside(dir.as_os_str());
-    }
+    ui.horizontal(|ui| {
+        let open = can_open && primary(ui, tr("Открыть загрузчик", "Open the loader")).clicked();
+        if quiet(ui, tr("Показать файл", "Show the file")).clicked()
+            && let Some(dir) = path.parent()
+        {
+            open_outside(dir.as_os_str());
+        }
+        open
+    })
+    .inner
 }
 
 /// Says where a vendor key sits now, or that it can be assigned.
@@ -301,23 +448,6 @@ fn minutes(ui: &mut Ui, time: &mut u8) {
             }
         }
     });
-}
-
-/// What the light engine and the firmware of this project add to the keyboard.
-fn own_firmware(ui: &mut Ui, work: &Work) {
-    if let Some(f) = work.draft.base().fidoo {
-        let [year, month, day] = f.build;
-        ui.label(format!("{} 20{year:02}-{month:02}-{day:02}", tr("Стоит сборка от", "Installed, built on")));
-        return;
-    }
-    ui.label(tr(
-        "Замена заводской прошивки: десятки новых режимов, рисунки по клавишам, свой индикатор, заряд в процентах, время сна и настройка через донгл без кабеля.",
-        "A replacement for the factory firmware: dozens of new modes, drawings key by key, an indicator of your own, the charge in percent, sleep times and settings over the dongle without a cable.",
-    ));
-    muted(ui, tr(
-        "Она ещё в работе. На настоящей клавиатуре её никто не запускал, поэтому программа пока не предлагает её ставить.",
-        "It is still being made. Nobody has run it on a real keyboard yet, so the app does not offer to install it.",
-    ));
 }
 
 fn charge(ui: &mut Ui, work: &Work) {

@@ -7,7 +7,7 @@ mod draft;
 mod drawing;
 mod effects;
 mod engine;
-mod factory;
+mod firmware;
 mod hid;
 mod i18n;
 mod keycodes;

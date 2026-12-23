@@ -2,17 +2,17 @@
 
 use crate::board::{Board, Vendor};
 use crate::draft::{Draft, Edits, Light, Place, Snapshot, Spot};
-use crate::drawing::Drawing;
+use crate::drawing::{Drawing, SLOTS};
 use crate::effects;
-use crate::engine::{Facts, Grid};
+use crate::engine::{Facts, Grid, Picture};
 use crate::i18n::{is_russian, plural, tr};
 use crate::keycodes::{Action, Codec, Legend, Names, layer_name, typed};
 use crate::stage::Source;
-use crate::store::{Settings, Store};
+use crate::store::{self, Settings, Store};
 use crate::ui::motion::{self, ease, enter, follow, progress, switch};
 use crate::ui::theme::{self, *};
 use crate::ui::{device::DevicePage, keyboard, keys::KeysPage, keys::usb_code, light::LightPage, macros::MacroPage, window};
-use crate::via::channel;
+use crate::via::{Fidoo, channel};
 use crate::worker::{self, Event, Example, Order, Trouble, Worker};
 use eframe::egui::{self, Color32, Frame, Id, Label, Margin, Panel, Rect, RichText, Stroke, StrokeKind, Ui, vec2};
 use std::ffi::OsStr;
@@ -74,6 +74,39 @@ impl Work {
 
     pub fn drawing(&self, slot: u8) -> Option<&Drawing> {
         self.drawings.get(slot as usize)?.as_ref()
+    }
+
+    /// The drawing as the keyboard keeps it, no bytes for an empty place.
+    fn picture(&self, slot: u8) -> Vec<u8> {
+        self.drawing(slot).map_or(vec![], |d| d.picture.bytes(self.board.keys.len()))
+    }
+
+    /// Places where the drawing is another one than in the keyboard.
+    pub fn unsent(&self) -> Vec<u8> {
+        let base = self.draft.base();
+        let places = base.fidoo.map_or(0, |f| f.slots).min(SLOTS as u8);
+        (0..places).filter(|n| self.picture(*n) != base.picture(*n as usize)).collect()
+    }
+
+    /// Takes over drawings that only the keyboard has, because they come from another computer.
+    /// If the place was full `before`, the drawing has been thrown away here, and the keyboard has not heard of it.
+    fn adopt(&mut self, before: Option<&Snapshot>) -> bool {
+        let (now, keys) = (self.draft.base(), self.board.keys.len());
+        let mut found = false;
+        for (slot, mine) in self.drawings.iter_mut().enumerate().filter(|(_, d)| d.is_none()) {
+            if before.is_none_or(|b| b.picture(slot).is_empty())
+                && let Some(picture) = Picture::from_bytes(now.picture(slot), keys)
+            {
+                *mine = Some(Drawing { name: format!("{} {}", tr("Рисунок", "Drawing"), slot + 1), picture, keys });
+                found = true;
+            }
+        }
+        found
+    }
+
+    /// Opens a copy in the draft. `newest` says which firmware of the factory it is from, if it is from one.
+    pub fn load(&mut self, copy: &Snapshot, newest: bool) {
+        self.draft.load(copy, [numbering(&self.board, copy, newest), self.vendor]);
     }
 
     /// Whether the keyboard itself can play this light on its keys.
@@ -143,6 +176,12 @@ impl Work {
     }
 }
 
+/// The vendor keys in the order in which the firmware behind this content numbers them.
+fn numbering(board: &Board, s: &Snapshot, newest: bool) -> &'static [Vendor] {
+    let lists = board.vendor_keys;
+    lists[if newest && s.fidoo.is_none() { lists.len() - 1 } else { 0 }]
+}
+
 struct Toast {
     text: String,
     bad: bool,
@@ -197,10 +236,14 @@ pub struct App {
     asking: bool,
     /// What the question was about. Kept while the dialog goes away.
     asked: Vec<(Place, u16)>,
+    /// The question is about the keymap from before the firmware was changed.
+    restoring: bool,
     bar_text: String,
     writing: bool,
     /// Light channels to store permanently once the user stops moving sliders.
     save_light: [Option<Instant>; 3],
+    /// Orders for a keyboard that is asleep.
+    unheard: Vec<Order>,
     /// Settings and drawings to write to the disk, for the same reason.
     save_files: Option<Instant>,
     kept_edits: Edits,
@@ -239,9 +282,11 @@ impl App {
             toast: None,
             asking: false,
             asked: vec![],
+            restoring: false,
             bar_text: String::new(),
             writing: false,
             save_light: [None; 3],
+            unheard: vec![],
             save_files: None,
             store,
             settings,
@@ -288,18 +333,60 @@ impl App {
         self.save_light[place] = Some(Instant::now() + Duration::from_millis(1200));
     }
 
-    /// Changes something that only the Fidoo firmware has, if it is there.
+    /// Changes something that only the Fidoo firmware has, if it is there. A sleeping keyboard gets it later.
     pub fn send_extra(&mut self, work: &Work, order: Order) {
-        if self.link.works() && work.draft.base().fidoo.is_some() {
+        if work.draft.base().fidoo.is_none() {
+            return;
+        }
+        if self.link.works() {
             self.order(order);
             self.save_later(channel::FIDOO);
+        } else {
+            order.wait_in(&mut self.unheard);
         }
     }
 
-    pub fn send_picture(&mut self, work: &Work, slot: u8) {
-        if let Some(d) = work.drawing(slot) {
-            self.send_extra(work, Order::Picture { slot, bytes: d.picture.bytes(work.board.keys.len()) });
+    /// Sends a drawing that the keyboard does not have like this, or the news that it is gone.
+    pub fn send_picture(&mut self, work: &mut Work, slot: u8) {
+        if self.link.works() && work.unsent().contains(&slot) {
+            let bytes = work.picture(slot);
+            work.draft.picture_written(slot as usize, bytes.clone());
+            self.send_extra(work, Order::Picture { slot, bytes });
         }
+    }
+
+    /// Sends all light settings and drawings that were changed without a link.
+    fn send_lights(&mut self, work: &mut Work) {
+        for slot in work.unsent() {
+            self.send_picture(work, slot);
+        }
+        let (keys, lamp) = work.draft.light_edits();
+        if let Some(l) = keys {
+            self.send_light(work, channel::BACKLIGHT, l);
+        }
+        if let Some(l) = lamp {
+            self.send_light(work, channel::LAMP, l);
+        }
+    }
+
+    /// The keyboard has the Fidoo firmware and is behind the dongle, but it does not answer.
+    pub fn asleep(&self, work: &Work) -> bool {
+        self.link == Link::Dongle && work.draft.base().fidoo.is_some()
+    }
+
+    /// The keyboard answers again: it gets what was changed in the meantime.
+    fn catch_up(&mut self, woke: bool) {
+        let Some(mut work) = self.work.take() else { return };
+        for order in std::mem::take(&mut self.unheard) {
+            if let (Order::Sleep { dark, sleep }, Some(f)) = (&order, work.draft.base().fidoo) {
+                work.draft.refresh(Fidoo { dark: *dark, sleep: *sleep, ..f });
+            }
+            self.send_extra(&work, order);
+        }
+        if woke {
+            self.send_lights(&mut work);
+        }
+        self.work = Some(work);
     }
 
     /// What the light modes may show about the keyboard.
@@ -324,11 +411,13 @@ impl App {
                         self.wave = now;
                     }
                     let light = (snapshot.light, snapshot.lamp);
+                    let woke = radio && self.work.as_ref().is_some_and(|w| self.asleep(w));
                     self.link = if radio { Link::Radio } else { Link::Cable };
                     self.connected(*snapshot);
                     if let Some(w) = &mut self.work {
                         w.light_before = light;
                     }
+                    self.catch_up(woke);
                 }
                 Event::State(f) => {
                     if let Some(w) = &mut self.work {
@@ -336,25 +425,41 @@ impl App {
                     }
                     if self.link == Link::Dongle {
                         (self.link, self.wave) = (Link::Radio, now);
+                        self.catch_up(true);
                     }
                 }
                 Event::Asleep => self.link = Link::Dongle,
                 Event::Written(s) => {
                     self.writing = false;
                     self.wave = now;
+                    // Whoever writes between the copy and the flashing wants the new keymap back, not the old one.
+                    if let Some(f) = &mut self.settings.flashing
+                        && let Ok(copy) = self.store.backup(&s)
+                    {
+                        f.copy = copy;
+                        self.keep_settings();
+                    }
                     self.connected(*s);
                     self.say(tr("Записано. Прежняя раскладка сохранена в копиях", "Written. The previous keymap is in the copies"), false);
                 }
-                Event::BackedUp => self.say(tr("Копия сохранена", "Copy saved"), false),
+                Event::BackedUp(path) => match self.device.waits.take() {
+                    Some(kind) => self.copied(kind, path),
+                    None => self.say(tr("Копия сохранена", "Copy saved"), false),
+                },
                 Event::Trouble(t) => {
                     self.writing = false;
+                    self.device.waits = None;
                     match &t {
                         Trouble::NoAccess(_) | Trouble::TooOld(_) => {
                             self.link = Link::Nothing;
                             self.trouble = Some(t);
                         }
                         Trouble::Link(e) => {
-                            let text = tr("Клавиатура не ответила. Проверьте кабель и режим", "The keyboard did not answer. Check the cable and mode");
+                            let text = if self.link == Link::Radio {
+                                tr("Клавиатура не ответила. Нажмите на ней любую клавишу и повторите", "The keyboard did not answer. Press any key on it and try again")
+                            } else {
+                                tr("Клавиатура не ответила. Проверьте кабель и режим", "The keyboard did not answer. Check the cable and mode")
+                            };
                             self.say(&format!("{text} ({e})"), true);
                         }
                         Trouble::BackupFailed(e) => {
@@ -377,6 +482,8 @@ impl App {
             self.link = Link::Nothing;
             return;
         };
+        let same = self.work.as_ref().filter(|w| w.board.model == board.model);
+        let before = same.map(|w| w.draft.base().clone()).or_else(|| self.store.last_seen(board.id));
         if let Err(e) = self.store.remember(&s) {
             self.say(&format!("{} {e}", tr("Не удалось сохранить:", "Could not save:")), true);
         }
@@ -391,19 +498,80 @@ impl App {
                 let drawings = self.store.drawings(board.id);
                 self.work = Some(Work::new(board, s, edits, drawings));
                 self.light = LightPage::default();
+                self.unheard.clear();
             }
         }
+        if self.work.as_mut().is_some_and(|w| w.adopt(before.as_ref())) {
+            self.keep_soon();
+        }
+        self.after_flashing();
+    }
+
+    /// The keyboard may have come back with another firmware. If its keymap is another one too, the copy from before
+    /// goes into the draft, and the app asks whether to write it.
+    fn after_flashing(&mut self) {
+        let (Some(f), Some(work)) = (self.settings.flashing.clone(), &mut self.work) else { return };
+        let mut text = None;
+        if let (true, Ok(mut copy)) = (store::is_fresh(&f.since), store::read::<Snapshot>(&f.copy)) {
+            let now = work.draft.base();
+            let flashed = copy.fidoo.is_some() != now.fidoo.is_some();
+            let same = (&copy.layers, &copy.knobs, &copy.macros) == (&now.layers, &now.knobs, &now.macros);
+            if !copy.fits(&work.board) || same && !flashed {
+                // Another keyboard, or nothing has happened to this one yet.
+                return;
+            }
+            // The only firmware that the factory has published is one of 2024.
+            self.settings.new_firmware &= !f.factory;
+            work.vendor = numbering(&work.board, now, self.settings.new_firmware);
+            for (p, code) in work.draft.key_edits() {
+                copy.put(p, code);
+            }
+            copy.macros = work.draft.macro_edit().unwrap_or(copy.macros);
+            work.load(&copy, f.new_firmware);
+            if work.draft.waiting() > 0 {
+                (self.asking, self.restoring, self.asked) = (true, true, work.draft.key_edits());
+            } else {
+                text = Some(tr("Новая прошивка работает, раскладка на месте", "The new firmware works, the keymap is in place"));
+            }
+        }
+        self.settings.flashing = None;
+        self.keep_settings();
+        self.device = DevicePage::default();
+        if let Some(text) = text {
+            self.say(text, false);
+        }
+    }
+
+    /// Writes settings and drawings to the disk.
+    fn save_all(&mut self) {
+        self.save_files = None;
+        self.keep_settings();
+        let saved = self.work.as_ref().map_or(Ok(()), |w| self.store.save_drawings(w.board.id, &w.drawings));
+        if let Err(e) = saved {
+            self.say(&format!("{} {e}", tr("Рисунки не сохранились:", "The drawings were not saved:")), true);
+        }
+    }
+
+    /// The window is closing. What was waiting for the user to stop moving sliders gets done now.
+    pub fn finish(&mut self) {
+        if self.save_files.is_some() {
+            self.save_all();
+        }
+        for (i, ch) in CHANNELS.into_iter().enumerate() {
+            if self.save_light[i].take().is_some() {
+                self.order(Order::SaveLight(ch));
+            }
+        }
+        // Once nobody can send orders any more, the thread does those that are left and ends.
+        self.worker.orders = std::sync::mpsc::channel().0;
+        let limit = Instant::now() + Duration::from_millis(1500);
+        while self.worker.events.recv_timeout(limit.saturating_duration_since(Instant::now())).is_ok() {}
     }
 
     fn after_frame(&mut self, ctx: &egui::Context) {
         if let Some(at) = self.save_files {
             if at <= Instant::now() {
-                self.save_files = None;
-                self.keep_settings();
-                let saved = self.work.as_ref().map_or(Ok(()), |w| self.store.save_drawings(w.board.id, &w.drawings));
-                if let Err(e) = saved {
-                    self.say(&format!("{} {e}", tr("Рисунки не сохранились:", "The drawings were not saved:")), true);
-                }
+                self.save_all();
             } else {
                 ctx.request_repaint_after(at - Instant::now());
             }
@@ -440,6 +608,9 @@ impl App {
             if *frames == 6 && let Some(mut w) = self.work.take() {
                 let (effect, lamp, paint) = (shot.effect, shot.lamp, shot.paint);
                 self.light.show_off(&mut w, effect, lamp, paint);
+                if paint {
+                    self.send_picture(&mut w, 0);
+                }
                 self.work = Some(w);
             }
             let Some((shot, frames)) = &mut self.shot else { return };
@@ -542,8 +713,8 @@ impl App {
             headline(ui, tr("Подключите клавиатуру кабелем", "Connect the keyboard by cable"));
             let text = match self.link {
                 Link::Dongle => tr(
-                    "Донгл виден, но он передаёт только нажатия. Один раз подключите кабель и переведите переключатель в режим кабеля. Fidoo прочитает раскладку, и дальше её можно будет править и без него.",
-                    "The dongle is here, but it carries key presses only. Plug the cable in once and set the switch to cable mode. Fidoo reads the keymap, and then you can edit it without the cable too.",
+                    "Донгл виден, но с заводской прошивкой он передаёт только нажатия. Один раз подключите кабель и переведите переключатель в режим кабеля. Если в клавиатуре прошивка Fidoo, просто нажмите на ней любую клавишу.",
+                    "The dongle is here, but with the factory firmware it carries key presses only. Plug the cable in once and set the switch to cable mode. If the keyboard has the Fidoo firmware, just press any key on it.",
                 ),
                 _ => tr(
                     "Переключатель на клавиатуре поставьте в режим кабеля. Fidoo сама найдёт её и прочитает раскладку. При подключении в клавиатуру ничего не записывается.",
@@ -613,11 +784,12 @@ impl App {
     /// `leaving` means that there is nothing left to write and the bar is on its way out.
     fn edits_bar(&mut self, ui: &mut Ui, work: &mut Work, leaving: bool) {
         let waiting = work.draft.waiting();
-        let light = work.draft.light_edits();
-        let wired = self.link.works();
+        let only_drawings = waiting == 0 && work.draft.light_edits() == (None, None);
         ui.horizontal_centered(|ui| {
             let text = if leaving {
                 std::mem::take(&mut self.bar_text)
+            } else if only_drawings {
+                tr("Рисунки ещё не в клавиатуре", "The drawings are not in the keyboard yet").into()
             } else if waiting == 0 {
                 tr("Подсветка, выбранная без кабеля, ещё не в клавиатуре", "Lighting picked without the cable is not in the keyboard yet").into()
             } else if is_russian() {
@@ -637,22 +809,17 @@ impl App {
                     ui.label(tr("Пишу и проверяю…", "Writing and checking…"));
                     return;
                 }
-                if !wired {
+                if self.asleep(work) {
+                    let text = tr("Нажмите любую клавишу на клавиатуре, чтобы записать", "Press any key on the keyboard to write");
+                    ui.label(RichText::new(text).color(MUTED));
+                } else if !self.link.works() {
                     ui.label(RichText::new(tr("Подключите кабель, чтобы записать", "Plug in the cable to write")).color(MUTED));
                 } else if primary(ui, tr("Записать в клавиатуру", "Write to the keyboard")).clicked() {
-                    if let Some(l) = light.0 {
-                        if let Source::Drawing(slot) = Source::of(l.effect) {
-                            self.send_picture(work, slot);
-                        }
-                        self.send_light(work, channel::BACKLIGHT, l);
-                    }
-                    if let Some(l) = light.1 {
-                        self.send_light(work, channel::LAMP, l);
-                    }
-                    self.asking = waiting > 0;
+                    self.send_lights(work);
+                    (self.asking, self.restoring) = (waiting > 0, false);
                     self.asked = work.draft.key_edits();
                 }
-                if quiet(ui, tr("Сбросить", "Discard")).clicked() {
+                if !only_drawings && quiet(ui, tr("Сбросить", "Discard")).clicked() {
                     work.draft.discard();
                     if let Some(l) = work.draft.base().light {
                         work.draft.set_light(l);
@@ -683,11 +850,19 @@ impl App {
         let answer = modal.backdrop_color(Color32::from_black_alpha((130.0 * shown) as u8)).show(ctx, |ui| {
             ui.multiply_opacity(shown);
             ui.set_width(520.0);
-            title(ui, tr("Записать в клавиатуру?", "Write to the keyboard?"));
-            muted(ui, tr(
-                "Изменится только то, что в списке. Нынешняя раскладка сначала сохранится в копию.",
-                "Only what is listed changes. The current keymap is saved as a copy first.",
-            ));
+            if self.restoring {
+                title(ui, tr("Вернуть раскладку?", "Bring the keymap back?"));
+                muted(ui, tr(
+                    "После прошивки раскладка в клавиатуре другая. В списке то, что вернётся из копии, снятой перед прошивкой. Нынешняя раскладка сначала тоже сохранится в копию.",
+                    "After the flashing the keyboard has another keymap. The list shows what comes back from the copy made before. The current keymap is saved as a copy first too.",
+                ));
+            } else {
+                title(ui, tr("Записать в клавиатуру?", "Write to the keyboard?"));
+                muted(ui, tr(
+                    "Изменится только то, что в списке. Нынешняя раскладка сначала сохранится в копию.",
+                    "Only what is listed changes. The current keymap is saved as a copy first.",
+                ));
+            }
             ui.add_space(6.0);
             egui::ScrollArea::vertical().max_height(270.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -714,7 +889,7 @@ impl App {
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let yes = primary(ui, tr("Записать", "Write")).clicked();
+                let yes = primary(ui, if self.restoring { tr("Вернуть", "Bring back") } else { tr("Записать", "Write") }).clicked();
                 let no = quiet(ui, tr("Не сейчас", "Not now")).clicked();
                 (yes, no)
             })
@@ -822,6 +997,10 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.finish();
+    }
 }
 
 impl App {
@@ -878,9 +1057,10 @@ impl App {
             });
             return;
         };
-        let newest = self.settings.new_firmware && self.demo.is_none();
-        work.vendor = if newest { work.board.vendor_keys[work.board.vendor_keys.len() - 1] } else { work.board.vendor_keys[0] };
-        let edited = work.draft.waiting() > 0 || work.draft.light_edits() != (None, None);
+        work.vendor = numbering(&work.board, work.draft.base(), self.settings.new_firmware && self.demo.is_none());
+        let light = work.draft.light_edits() != (None, None) || !work.unsent().is_empty();
+        // A keyboard that is only asleep gets the light by itself.
+        let edited = work.draft.waiting() > 0 || light && !self.asleep(&work);
         let bar = (EDITS * switch(ctx, Id::unique("edits"), edited, if edited { 0.24 } else { 0.16 })).round();
         if bar > 0.0 {
             let panel = Panel::bottom("edits").exact_size(bar).show_separator_line(false).frame(Frame::new().fill(PANEL));
@@ -935,4 +1115,47 @@ pub fn open_outside(what: &OsStr) {
     let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
     // Nothing sensible can be done when the system has no file manager.
     let _ = std::process::Command::new(program).arg(what).spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::Model;
+    use crate::drawing::Start;
+
+    #[test]
+    fn drawings_from_another_computer_are_taken_over_and_deleted_ones_stay_deleted() {
+        let board = Board::new(Model::Qk61V2);
+        let keys = board.keys.len();
+        let picture = |s: Start| s.picture(&Board::new(Model::Qk61V2));
+        let base = |pictures: Vec<Vec<u8>>| Snapshot {
+            keyboard: board.id.into(),
+            protocol: 12,
+            date: String::new(),
+            layers: crate::keycodes::default_layers(&board),
+            knobs: vec![],
+            light: None,
+            lamp: None,
+            macros: vec![],
+            macro_count: 0,
+            fidoo: Some(Fidoo { slots: 8, ..Default::default() }),
+            pictures,
+        };
+        let mut pictures = vec![vec![]; SLOTS];
+        pictures[1] = picture(Start::Neon).bytes(keys);
+        pictures[2] = picture(Start::Ocean).bytes(keys);
+        pictures[3] = vec![1, 2, 3];
+        let mut drawings = vec![None; SLOTS];
+        drawings[2] = Some(Drawing { name: "Mine".into(), picture: picture(Start::Sunset), keys });
+        let mut work = Work::new(Board::new(Model::Qk61V2), base(pictures.clone()), Edits::default(), drawings.clone());
+
+        let mut emptied = work.draft.base().clone();
+        assert!(!work.adopt(Some(&emptied)), "place 1 was full before, so it has been cleared here");
+        assert_eq!(work.unsent(), [1, 2, 3]);
+        emptied.pictures[1].clear();
+        assert!(work.adopt(Some(&emptied)));
+        assert_eq!(work.drawing(1).map(|d| d.picture), Some(picture(Start::Neon)));
+        assert_eq!(work.drawing(2).map(|d| d.name.as_str()), Some("Mine"), "nothing here gets replaced");
+        assert_eq!((work.drawing(3), work.unsent()), (None, vec![2, 3]), "bytes of another length are no drawing");
+    }
 }

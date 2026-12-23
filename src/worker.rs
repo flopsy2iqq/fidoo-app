@@ -3,10 +3,13 @@
 use crate::board::{Board, Model};
 use crate::demo::DemoKeyboard;
 use crate::draft::{Light, Place, Snapshot, Spot};
+use crate::drawing::SLOTS;
+use crate::engine::{Picture, Rgb};
 use crate::hid::{Finder, Found};
-use crate::engine::Rgb;
 use crate::store::{Store, now};
-use crate::via::{Error, Fidoo, Result, Via, channel, extra, value};
+use crate::via::{Error, Fidoo, PICTURE_PART, Result, Via, channel, extra, value};
+use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel as pipe};
 use std::time::Duration;
 
@@ -28,7 +31,7 @@ pub enum Order {
     Write { keys: Vec<(Place, u16)>, macros: Option<Vec<u8>> },
     Light { channel: u8, light: Light },
     SaveLight(u8),
-    /// The bytes of a drawing as they lie in the memory of the keyboard.
+    /// The bytes of a drawing as they lie in the memory of the keyboard. No bytes throw it away.
     Picture { slot: u8, bytes: Vec<u8> },
     /// Minutes until the lights go out and until the keyboard sleeps.
     Sleep { dark: u8, sleep: u8 },
@@ -38,6 +41,27 @@ pub enum Order {
     Own([Rgb; 3]),
     /// Saves a backup of what is in the keyboard now.
     Backup,
+    /// Restarts the keyboard into its loader.
+    Loader,
+}
+
+impl Order {
+    /// Whether an older order has lost its point, because this one is about the same thing.
+    pub fn replaces(&self, older: &Order) -> bool {
+        use Order::*;
+        match (self, older) {
+            (Light { channel: a, .. }, Light { channel: b, .. }) | (SaveLight(a), SaveLight(b)) => a == b,
+            (Picture { slot: a, .. }, Picture { slot: b, .. }) => a == b,
+            (Sleep { .. }, Sleep { .. }) | (Text(_), Text(_)) | (Own(_), Own(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// Puts the order behind all that wait for a keyboard to wake up.
+    pub fn wait_in(self, line: &mut Vec<Order>) {
+        line.retain(|older| !self.replaces(older));
+        line.push(self);
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -64,7 +88,7 @@ pub enum Event {
     Asleep,
     /// Fresh content after a write.
     Written(Box<Snapshot>),
-    BackedUp,
+    BackedUp(PathBuf),
     Trouble(Trouble),
 }
 
@@ -154,8 +178,8 @@ struct Session {
     fidoo: Option<Fidoo>,
     /// Lights of the keys and of the indicator as the keyboard has them, to send only what changes.
     lights: [Option<Light>; 2],
-    /// The drawing sent last and its place.
-    picture: Option<(u8, Vec<u8>)>,
+    /// The same for the drawings, an empty place has no bytes. Nothing is known about a place after a broken transfer.
+    pictures: [Option<Vec<u8>>; SLOTS],
 }
 
 /// Returns false once the window is closed, true once the keyboard is gone.
@@ -165,9 +189,9 @@ fn serve(
     tell: &dyn Fn(Event) -> bool,
     mut present: impl FnMut() -> bool,
 ) -> bool {
-    let mut held: Option<Order> = None;
+    let mut held = VecDeque::new();
     // What a sleeping keyboard has not heard.
-    let mut missed: Option<Order> = None;
+    let mut missed = vec![];
     let (mut known, mut told, mut asleep) = (false, false, false);
     let mut looks = 0;
     loop {
@@ -185,7 +209,7 @@ fn serve(
                 return false;
             }
         }
-        let order = match held.take() {
+        let mut order = match held.pop_front() {
             Some(o) => o,
             None => match orders.recv_timeout(LOOK_EVERY) {
                 Ok(o) => o,
@@ -198,7 +222,7 @@ fn serve(
                     }
                     let event = match s.state() {
                         Ok(state) => {
-                            held = missed.take();
+                            held.extend(missed.drain(..));
                             // An answer also says that it is awake again.
                             state.filter(|f| f.1 || std::mem::take(&mut asleep)).map(|f| Event::State(f.0))
                         }
@@ -212,10 +236,13 @@ fn serve(
                 }
             },
         };
-        let order = newest(order, orders, &mut held);
+        if held.is_empty() {
+            order = newest(order, orders, &mut held);
+        }
+        let can_wait = !matches!(order, Order::Write { .. } | Order::Backup | Order::Loader);
         let event = match s.obey(&order) {
-            Err(Trouble::Link(Error::Silent)) if s.radio && !matches!(order, Order::Write { .. } | Order::Backup) => {
-                missed = Some(order);
+            Err(Trouble::Link(Error::Silent)) if s.radio && can_wait => {
+                order.wait_in(&mut missed);
                 (!std::mem::replace(&mut asleep, true)).then_some(Event::Asleep)
             }
             Err(t) => Some(Event::Trouble(t)),
@@ -228,17 +255,10 @@ fn serve(
 }
 
 /// A dragged slider or brush sends many orders of the same kind. Only the last one matters.
-fn newest(mut order: Order, orders: &Receiver<Order>, held: &mut Option<Order>) -> Order {
+fn newest(mut order: Order, orders: &Receiver<Order>, held: &mut VecDeque<Order>) -> Order {
     while let Ok(next) = orders.try_recv() {
-        let same = match (&order, &next) {
-            (Order::Light { channel: a, .. }, Order::Light { channel: b, .. }) => a == b,
-            (Order::Picture { slot: a, .. }, Order::Picture { slot: b, .. }) => a == b,
-            (Order::Sleep { .. }, Order::Sleep { .. }) | (Order::Text(_), Order::Text(_)) => true,
-            (Order::Own(_), Order::Own(_)) => true,
-            _ => false,
-        };
-        if !same {
-            *held = Some(next);
+        if !next.replaces(&order) {
+            held.push_back(next);
             break;
         }
         order = next;
@@ -250,7 +270,7 @@ type Outcome<T> = std::result::Result<T, Trouble>;
 
 impl Session {
     fn new(via: Via, board: Board, store: Store) -> Session {
-        Session { via, board, store, radio: false, fidoo: None, lights: [None; 2], picture: None }
+        Session { via, board, store, radio: false, fidoo: None, lights: [None; 2], pictures: Default::default() }
     }
 
     /// Asks behind the dongle. Only the Fidoo firmware answers there, and only while the keyboard is awake.
@@ -265,13 +285,14 @@ impl Session {
                 let fresh = self.write(keys, macros.as_deref())?;
                 return Ok(Some(Event::Written(Box::new(fresh))));
             }
-            Order::Backup => return self.back_up().map(|_| Some(Event::BackedUp)),
+            Order::Backup => return self.back_up().map(|(_, path)| Some(Event::BackedUp(path))),
             Order::SaveLight(ch) => self.via.save_light(*ch),
             Order::Light { channel, light } => self.set_light(*channel, *light),
             Order::Picture { slot, bytes } => self.set_picture(*slot, bytes),
             Order::Sleep { dark, sleep } => self.via.set_extra(extra::SLEEP, &[*dark, *sleep]),
             Order::Text(glyphs) => self.via.set_text(glyphs),
             Order::Own(colours) => self.via.set_own(*colours),
+            Order::Loader => self.via.open_loader(),
         };
         done.map(|()| None).map_err(Trouble::Link)
     }
@@ -317,7 +338,25 @@ impl Session {
             macros: optional(self.via.read_macros())?.unwrap_or_default(),
             macro_count: optional(self.via.macro_count())?.unwrap_or(0),
             fidoo: self.fidoo,
+            pictures: self.all_pictures()?,
         })
+    }
+
+    /// The drawings in the keyboard. It takes a while to read one, so only those are read that are not known yet.
+    fn all_pictures(&mut self) -> Result<Vec<Vec<u8>>> {
+        let Some(fidoo) = self.fidoo else { return Ok(vec![]) };
+        let size = Picture::default().bytes(self.board.keys.len()).len();
+        let mut all = vec![];
+        for (slot, known) in (0..fidoo.slots).zip(&mut self.pictures) {
+            let empty = fidoo.drawn >> slot & 1 == 0;
+            let now = match known.take().filter(|k| k.is_empty() == empty) {
+                Some(k) => k,
+                None if empty => vec![],
+                None => self.via.picture(slot, size)?,
+            };
+            all.push(known.insert(now).clone());
+        }
+        Ok(all)
     }
 
     fn light(&mut self, ch: u8) -> Result<Light> {
@@ -350,15 +389,19 @@ impl Session {
 
     /// Sends the parts of the drawing that the keyboard does not have yet.
     fn set_picture(&mut self, slot: u8, bytes: &[u8]) -> Result<()> {
-        const PART: usize = 25;
-        let was = self.picture.take().filter(|(s, b)| *s == slot && b.len() == bytes.len()).map(|(_, b)| b);
-        for (n, part) in bytes.chunks(PART).enumerate() {
-            let at = n * PART;
+        let Some(known) = self.pictures.get_mut(slot as usize) else { return Ok(()) };
+        // Until all of it has arrived, nothing is known for sure.
+        let was = known.take().filter(|k| k.len() == bytes.len());
+        if bytes.is_empty() {
+            self.via.drop_picture(slot)?;
+        }
+        for (n, part) in bytes.chunks(PICTURE_PART).enumerate() {
+            let at = n * PICTURE_PART;
             if was.as_ref().is_none_or(|w| w[at..at + part.len()] != *part) {
                 self.via.set_picture(slot, at, part)?;
             }
         }
-        self.picture = Some((slot, bytes.to_vec()));
+        *known = Some(bytes.to_vec());
         Ok(())
     }
 
@@ -370,15 +413,15 @@ impl Session {
         }
     }
 
-    fn back_up(&mut self) -> Outcome<Snapshot> {
+    fn back_up(&mut self) -> Outcome<(Snapshot, PathBuf)> {
         let before = self.read()?;
-        self.store.backup(&before).map_err(|e| Trouble::BackupFailed(e.to_string()))?;
-        Ok(before)
+        let path = self.store.backup(&before).map_err(|e| Trouble::BackupFailed(e.to_string()))?;
+        Ok((before, path))
     }
 
     /// Backup first, then only the changed keys, then a full read to compare.
     fn write(&mut self, keys: &[(Place, u16)], macros: Option<&[u8]>) -> Outcome<Snapshot> {
-        let mut expected = self.back_up()?;
+        let (mut expected, _) = self.back_up()?;
         for (p, code) in keys.iter().copied() {
             if expected.get(p).is_none_or(|now| now == code) {
                 continue;
@@ -510,6 +553,70 @@ mod tests {
         // Another place in the memory gets all of it.
         s.set_picture(3, &bytes).unwrap();
         assert_eq!(demo.memory.lock().unwrap().pictures[3][..196], bytes[..]);
+    }
+
+    #[test]
+    fn drawings_are_read_once_and_known_from_then_on() {
+        let demo = DemoKeyboard::new(Model::Qk61V2).with_fidoo();
+        demo.memory.lock().unwrap().pictures[5] = vec![3; 196];
+        let mut s = Session::new(Via::new(Box::new(demo.clone())), Board::new(Model::Qk61V2), temporary("pictures"));
+        let first = s.read().unwrap();
+        assert_eq!((first.pictures.len(), first.picture(5), first.picture(6)), (SLOTS, &[3u8; 196][..], &[][..]));
+        s.set_picture(6, &[4; 196]).unwrap();
+        s.set_picture(5, &[]).unwrap();
+        // The keyboard has lost one, and somebody else has painted another.
+        demo.memory.lock().unwrap().pictures[6].clear();
+        demo.memory.lock().unwrap().pictures[0] = vec![9; 196];
+        let second = s.read().unwrap();
+        assert_eq!(second.pictures, demo.memory.lock().unwrap().pictures);
+        assert_eq!((second.picture(0).len(), second.picture(5).len(), second.picture(6).len()), (196, 0, 0));
+    }
+
+    /// The dongle with a keyboard behind it that falls asleep and wakes up.
+    #[derive(Clone)]
+    struct Drowsy(DemoKeyboard, std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    impl crate::via::Transport for Drowsy {
+        fn send(&mut self, packet: &[u8; crate::via::PACKET]) -> Result<()> {
+            if self.1.load(std::sync::atomic::Ordering::Relaxed) { Ok(()) } else { self.0.send(packet) }
+        }
+
+        fn receive(&mut self, timeout: Duration) -> Result<Option<[u8; crate::via::PACKET]>> {
+            let reply = self.0.receive(timeout)?;
+            if reply.is_none() {
+                std::thread::sleep(timeout.min(Duration::from_millis(5)));
+            }
+            Ok(reply)
+        }
+    }
+
+    #[test]
+    fn a_keyboard_that_wakes_up_gets_everything_it_has_missed() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let demo = DemoKeyboard::new(Model::Qk61V2).with_fidoo();
+        let link = Drowsy(demo.clone(), Default::default());
+        let mut s = Session::by_radio(Via::new(Box::new(link.clone())), &temporary("drowsy")).unwrap();
+        let (orders, queue) = pipe();
+        let (sink, events) = pipe();
+        let served = std::thread::spawn(move || serve(&mut s, &queue, &|e| sink.send(e).is_ok(), || true));
+        let next = || events.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(next(), Event::Connected { radio: true, .. }));
+
+        link.1.store(true, Relaxed);
+        let light = Light { effect: 7, brightness: 90, ..Default::default() };
+        orders.send(Order::Light { channel: channel::BACKLIGHT, light }).unwrap();
+        assert!(matches!(next(), Event::Asleep));
+        orders.send(Order::Text(vec![1, 2])).unwrap();
+        orders.send(Order::Text(vec![3, 4, 5])).unwrap();
+        orders.send(Order::Sleep { dark: 1, sleep: 60 }).unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        link.1.store(false, Relaxed);
+        assert!(matches!(next(), Event::State(f) if f.sleep == 10), "it answers again");
+        drop(orders);
+        assert!(!served.join().unwrap(), "what is left gets done before the end");
+        let m = demo.memory.lock().unwrap();
+        assert_eq!((m.light[3 * 4 + 1][0], m.light[3 * 4][0], &m.text[..]), (7, 90, &[3, 4, 5][..]));
+        assert_eq!(m.fidoo.map(|f| (f.dark, f.sleep)), Some((1, 60)));
     }
 
     /// Reads the keyboard on the cable twice and saves a copy. Sends no command that changes anything.

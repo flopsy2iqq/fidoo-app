@@ -5,7 +5,8 @@ use crate::board::{Board, Model};
 use crate::draft::{Place, Spot};
 use crate::keycodes::{ALT, Action, CTRL, Codec, RIGHT, SHIFT};
 use crate::stage::Source;
-use crate::store::{Store, temporary};
+use crate::store::{Flashing, Store, now, temporary};
+use crate::ui::device::Kind;
 use crate::worker::Example;
 use eframe::egui::{Event, Modifiers, PointerButton, Pos2, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
@@ -19,6 +20,10 @@ fn open(model: Model, name: &str) -> (Window, Store) {
 
 fn open_with(example: Example, name: &str) -> (Window, Store) {
     let store = temporary(name);
+    (open_in(example, &store), store)
+}
+
+fn open_in(example: Example, store: &Store) -> Window {
     let for_app = store.clone();
     let mut w = Harness::builder().with_size([1160.0, 820.0]).build_ui_state(
         move |ui, state: &mut Option<App>| match state {
@@ -29,7 +34,7 @@ fn open_with(example: Example, name: &str) -> (Window, Store) {
         None,
     );
     wait(&mut w, |a| a.work().is_some());
-    (w, store)
+    w
 }
 
 fn app(w: &Window) -> &App {
@@ -268,6 +273,93 @@ fn a_deleted_drawing_leaves_the_keys() {
     assert_eq!((work.drawing(0), work.draft.light()), (None, before));
     assert_eq!(Some(app(&w).light.keys(work)), before);
     assert!(store.drawings("qk75").iter().all(Option::is_none));
+}
+
+const FIDOO: Example = Example { model: Model::Qk61V2, fidoo: true };
+
+#[test]
+fn closing_the_window_at_once_loses_nothing() {
+    let (mut w, store) = open_with(FIDOO, "ui-close");
+    click(&mut w, "Рисунки");
+    click(&mut w, "Неон");
+    assert_eq!(store.drawings("qk61-v2")[0], None, "it waits for the user to stop");
+    w.state_mut().as_mut().unwrap().finish();
+    assert!(store.drawings("qk61-v2")[0].is_some());
+}
+
+#[test]
+fn drawings_that_the_keyboard_does_not_have_are_offered_to_it() {
+    let (mut w, store) = open_with(FIDOO, "ui-unsent");
+    click(&mut w, "Рисунки");
+    click(&mut w, "Неон");
+    assert!(app(&w).work().unwrap().unsent().is_empty(), "with a link it goes there at once");
+    w.state_mut().as_mut().unwrap().finish();
+
+    // The same store with another keyboard.
+    let mut w = open_in(FIDOO, &store);
+    assert_eq!(app(&w).work().unwrap().unsent(), [0]);
+    click(&mut w, "Записать в клавиатуру");
+    wait(&mut w, |a| a.work().unwrap().unsent().is_empty());
+    assert!(w.query_by_label("Записать").is_none(), "no question, because the keymap stays as it is");
+    assert!(app(&w).work().unwrap().drawing(0).is_some());
+}
+
+/// A window for a keyboard whose firmware may have been changed since the copy was made.
+fn after_flashing(example: Example, name: &str, was: Example, caps: Option<u16>) -> (Window, Store) {
+    let (w, store) = open_with(was, name);
+    let mut copy = app(&w).work().unwrap().draft.base().clone();
+    drop(w);
+    if let Some(code) = caps {
+        copy.put(cell(0, CAPS), code);
+    }
+    let path = store.backup(&copy).unwrap();
+    let mut settings = store.settings();
+    settings.flashing = Some(Flashing { copy: path, since: now(), new_firmware: false, factory: !example.fidoo });
+    store.save_settings(&settings).unwrap();
+    (open_in(example, &store), store)
+}
+
+#[test]
+fn a_keymap_lost_by_flashing_comes_back_after_a_question() {
+    let factory = Example { fidoo: false, ..FIDOO };
+    let (mut w, store) = after_flashing(FIDOO, "ui-lost", factory, Some(0x29));
+    let caps = |w: &Window| app(w).work().unwrap().draft.base().get(cell(0, CAPS));
+    assert_eq!(caps(&w), Some(0x39), "nothing is written before the answer");
+    assert_eq!(store.settings().flashing, None);
+    click(&mut w, "Вернуть");
+    wait(&mut w, |a| a.work().unwrap().draft.waiting() == 0);
+    assert_eq!(caps(&w), Some(0x29));
+}
+
+#[test]
+fn flashing_that_loses_nothing_asks_nothing() {
+    let factory = Example { fidoo: false, ..FIDOO };
+    let (w, store) = after_flashing(FIDOO, "ui-kept", factory, None);
+    assert!(w.query_by_label("Вернуть").is_none());
+    assert_eq!((app(&w).work().unwrap().draft.waiting(), store.settings().flashing), (0, None));
+    // The cable was only plugged in again, so the app goes on waiting.
+    let (w, store) = after_flashing(factory, "ui-waits", factory, None);
+    assert!(w.query_by_label("Вернуть").is_none());
+    assert!(store.settings().flashing.is_some());
+}
+
+#[test]
+fn the_steps_for_flashing_come_after_a_fresh_copy() {
+    let (mut w, store) = open(Model::Qk61V2, "ui-steps");
+    let copies = store.backups("qk61-v2").len();
+    // All sections of the page have to be on the screen.
+    w.set_size(eframe::egui::vec2(1160.0, 1500.0));
+    let a = w.state_mut().as_mut().unwrap();
+    a.go(Page::Device);
+    a.device.has(Kind::Factory, "factory.bin");
+    settle(&mut w);
+    assert!(w.query_by_label("Показать файл").is_none());
+    click(&mut w, "Сохранить копию и показать шаги");
+    wait(&mut w, |a| a.settings.flashing.is_some());
+    assert!(w.query_by_label("Показать файл").is_some());
+    assert_eq!(store.backups("qk61-v2").len(), copies + 1);
+    let flashing = store.settings().flashing.unwrap();
+    assert!(flashing.factory && flashing.copy.is_file());
 }
 
 #[test]

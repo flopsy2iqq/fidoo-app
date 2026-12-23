@@ -2,7 +2,7 @@
 //! `fidoo --demo` and the tests, so nothing has to be tried out on somebody's keyboard first.
 
 use crate::board::{Board, Model};
-use crate::engine::{LAMP_MODES, MODES, MOTIONS};
+use crate::engine::{LAMP_MODES, MODES, MOTIONS, Picture};
 use crate::via::{Fidoo, PACKET, Result, Transport, channel, extra};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -18,9 +18,13 @@ pub struct Memory {
     pub version: u16,
     /// Present when the keyboard plays the Fidoo firmware.
     pub fidoo: Option<Fidoo>,
+    /// The drawings, an empty place has no bytes.
     pub pictures: Vec<Vec<u8>>,
+    picture_size: usize,
     pub text: Vec<u8>,
     pub own: Vec<u8>,
+    /// It was asked to restart into the loader.
+    pub loader: bool,
 }
 
 #[derive(Clone)]
@@ -50,9 +54,11 @@ impl DemoKeyboard {
             writes: 0,
             version: 12,
             fidoo: None,
-            pictures: vec![vec![0; 300]; crate::drawing::SLOTS],
+            pictures: vec![vec![]; crate::drawing::SLOTS],
+            picture_size: Picture::default().bytes(board.keys.len()).len(),
             text: vec![],
             own: vec![],
+            loader: false,
         };
         DemoKeyboard { memory: Arc::new(Mutex::new(memory)), replies: VecDeque::new() }
     }
@@ -66,6 +72,7 @@ impl DemoKeyboard {
             motions: MOTIONS.len() as u8,
             slots: m.pictures.len() as u8,
             build: [26, 12, 23],
+            storable: true,
             battery: 78,
             dark: 3,
             sleep: 10,
@@ -88,8 +95,13 @@ impl Memory {
             extra::OWN => self.own = d[..9].to_vec(),
             extra::PICTURE => {
                 let (at, n) = (u16::from_le_bytes([d[1], d[2]]) as usize, d[3] as usize);
-                self.pictures[d[0] as usize][at..at + n].copy_from_slice(&d[4..4 + n]);
+                let Some(place) = self.pictures.get_mut(d[0] as usize).filter(|_| at + n <= self.picture_size) else {
+                    return false;
+                };
+                place.resize(if n == 0 { 0 } else { self.picture_size }, 0);
+                place.iter_mut().skip(at).zip(&d[4..4 + n]).for_each(|(b, new)| *b = *new);
             }
+            extra::LOADER if d[..4] == *b"LOAD" && f.link == 0 => self.loader = true,
             _ => return false,
         }
         true
@@ -99,10 +111,21 @@ impl Memory {
         let Some(f) = self.fidoo else { return false };
         match id {
             // The number of the keyboard is not checked over the cable.
-            extra::HELLO => out[..9].copy_from_slice(&[
-                1, 1, f.modes, f.lamp_modes, f.motions, f.slots, f.build[0], f.build[1], f.build[2],
+            extra::HELLO => out[..11].copy_from_slice(&[
+                1, 1, f.modes, f.lamp_modes, f.motions, f.slots, f.build[0], f.build[1], f.build[2], 0, f.storable as u8,
             ]),
-            extra::STATE => out[..6].copy_from_slice(&[f.battery, f.charging as u8, f.link, 0, f.dark, f.sleep]),
+            extra::STATE => {
+                let drawn = self.pictures.iter().rev().fold(0, |mask, p| mask << 1 | !p.is_empty() as u8);
+                out[..6].copy_from_slice(&[f.battery, f.charging as u8, f.link, drawn, f.dark, f.sleep]);
+            }
+            extra::PICTURE => {
+                let (at, n) = (u16::from_le_bytes([out[1], out[2]]) as usize, out[3] as usize);
+                match self.pictures.get(out[0] as usize) {
+                    Some(p) if p.is_empty() => out[3] = 0,
+                    Some(p) if at + n <= p.len() => out[4..4 + n].copy_from_slice(&p[at..at + n]),
+                    _ => return false,
+                }
+            }
             _ => return false,
         }
         true
@@ -251,6 +274,8 @@ mod tests {
         let picture: Vec<u8> = (0..196).map(|n| n as u8 ^ 0x5A).collect();
         v.set_picture(3, 0, &picture).unwrap();
         v.set_picture(3, 100, &[1, 2, 3]).unwrap();
+        assert_eq!(v.picture(3, 196).unwrap()[98..104], [picture[98], picture[99], 1, 2, 3, picture[103]]);
+        assert_eq!((v.hello().unwrap().drawn, v.picture(4, 196).unwrap().len()), (1 << 3, 0));
         let text: Vec<u8> = (1..=32).collect();
         v.set_text(&text).unwrap();
         let m = demo.memory.lock().unwrap();
@@ -260,5 +285,9 @@ mod tests {
         drop(m);
         v.set_text(&[]).unwrap();
         assert!(demo.memory.lock().unwrap().text.is_empty());
+        v.drop_picture(3).unwrap();
+        assert_eq!((v.hello().unwrap().drawn, v.picture(3, 196).unwrap().len()), (0, 0));
+        v.open_loader().unwrap();
+        assert!(demo.memory.lock().unwrap().loader);
     }
 }

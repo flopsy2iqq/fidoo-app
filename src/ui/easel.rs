@@ -330,6 +330,7 @@ impl App {
         let slot = source.number() - Source::Drawing(0).number();
         self.leave(work, source);
         work.drawings[slot as usize] = None;
+        self.send_picture(work, slot);
         self.light.forget(source);
         self.keep_soon();
     }

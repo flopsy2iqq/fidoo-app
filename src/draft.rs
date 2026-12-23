@@ -1,8 +1,8 @@
 //! The keyboard's real content and the user's edits, kept strictly apart.
 //! Nothing here talks to the keyboard: edits stay in the draft until they are written on purpose.
 
-use crate::board::Board;
-use crate::keycodes::{Codec, TRANSPARENT};
+use crate::board::{Board, Vendor};
+use crate::keycodes::{Action, Codec, TRANSPARENT};
 use crate::via::Fidoo;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -51,6 +51,9 @@ pub struct Snapshot {
     /// Only with the Fidoo firmware.
     #[serde(default)]
     pub fidoo: Option<Fidoo>,
+    /// The drawings byte for byte as the keyboard has them, no bytes for an empty place.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<Vec<u8>>,
 }
 
 fn usual_macro_count() -> u8 {
@@ -76,6 +79,10 @@ impl Snapshot {
         if let Some(slot) = slot {
             *slot = code;
         }
+    }
+
+    pub fn picture(&self, slot: usize) -> &[u8] {
+        self.pictures.get(slot).map_or(&[], Vec::as_slice)
     }
 
     pub fn places(&self) -> impl Iterator<Item = Place> + '_ {
@@ -253,6 +260,13 @@ impl Draft {
         self.base.fidoo = Some(fidoo);
     }
 
+    /// The keyboard has got another drawing, or none.
+    pub fn picture_written(&mut self, slot: usize, bytes: Vec<u8>) {
+        let list = &mut self.base.pictures;
+        list.resize(list.len().max(slot + 1), vec![]);
+        list[slot] = bytes;
+    }
+
     /// Light settings the keyboard does not have yet: (backlight, separate strip).
     pub fn light_edits(&self) -> (Option<Light>, Option<Light>) {
         (self.pending.light, self.pending.lamp)
@@ -267,16 +281,29 @@ impl Draft {
     }
 
     /// Brings a saved file into the draft as ordinary edits, one undo step in total.
-    pub fn load(&mut self, file: &Snapshot) {
+    /// `keys` are the vendor keys as the firmware of the file numbers them, and as this one does.
+    pub fn load(&mut self, file: &Snapshot, keys: [&[Vendor]; 2]) {
         let (from, to) = (Codec { version: file.protocol }, Codec { version: self.base.protocol });
+        let translated = |code| match from.decode(code) {
+            Action::Vendor(n) => {
+                let same = |v: &Vendor| keys[1].iter().position(|k| k == v);
+                // A key that this firmware does not have does nothing.
+                keys[0].get(n as usize).and_then(same).map_or(Action::Nothing, |n| Action::Vendor(n as u8))
+            }
+            action => action,
+        };
         self.step();
         for p in file.places().filter(|p| self.base.get(*p).is_some()) {
             if let Some(code) = file.get(p) {
-                self.pending.keys.insert(p, to.encode(from.decode(code)));
+                self.pending.keys.insert(p, to.encode(translated(code)));
             }
         }
-        if file.macros.len() == self.base.macros.len() {
-            self.pending.macros = Some(file.macros.clone());
+        // The memory for macros may have another size. What matters is that nothing gets cut off.
+        let (used, room) = (file.macros.iter().rposition(|b| *b != 0).map_or(0, |n| n + 2), self.base.macros.len());
+        if used <= room {
+            let mut macros = file.macros.clone();
+            macros.resize(room, 0);
+            self.pending.macros = Some(macros);
         }
         self.tidy();
     }
@@ -300,6 +327,7 @@ mod tests {
             macros: vec![0; 64],
             macro_count: 16,
             fidoo: None,
+            pictures: vec![],
         }
     }
 
@@ -358,13 +386,18 @@ mod tests {
         let mut d = Draft::new(base(), Edits::default());
         let mut file = base();
         file.protocol = 11;
-        file.layers[0][3] = 0x7F02;
-        file.macros[0] = b'x';
-        d.load(&file);
-        assert_eq!(d.code(cell(0, 3)), 0x7E02);
-        assert_eq!(d.macros()[0], b'x');
+        file.layers[0][3..6].copy_from_slice(&[0x7F02, 0x7F01, 0x7F00]);
+        file.macros = vec![0; 80];
+        file.macros[..2].copy_from_slice(b"xy");
+        d.load(&file, [&[Vendor::Usb, Vendor::Sleep1, Vendor::Battery], &[Vendor::Battery, Vendor::Usb]]);
+        assert_eq!([3, 4, 5].map(|c| d.code(cell(0, c))), [0x7E00, 0, 0x7E01], "each firmware numbers its keys anew");
+        assert_eq!((d.macros().len(), &d.macros()[..3]), (64, &b"xy\0"[..]));
         d.undo();
         assert_eq!(d.waiting(), 0);
+        // Macros that do not fit are left out, not cut.
+        file.macros[70] = b'z';
+        d.load(&file, [&[], &[]]);
+        assert_eq!(d.macro_edit(), None);
     }
 
     #[test]

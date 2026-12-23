@@ -10,6 +10,8 @@ pub const PACKET: usize = 32;
 /// Payload bytes a buffer command can carry next to its four header bytes.
 const CHUNK: usize = 28;
 const REPLY_TIMEOUT: Duration = Duration::from_millis(700);
+/// Bytes of a drawing that go into one packet.
+pub const PICTURE_PART: usize = 25;
 
 pub mod channel {
     pub const LAMP: u8 = 2;
@@ -33,10 +35,12 @@ pub mod extra {
     pub const TEXT: u8 = 4;
     pub const OWN: u8 = 5;
     pub const PICTURE: u8 = 6;
+    pub const LOADER: u8 = 7;
 }
 
 /// What the Fidoo firmware tells about itself and the keyboard.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Fidoo {
     /// `Board::fidoo` of the keyboard it was made for.
     pub keyboard: u8,
@@ -47,6 +51,8 @@ pub struct Fidoo {
     pub slots: u8,
     /// Year after 2000, month and day of the build.
     pub build: [u8; 3],
+    /// Whether it keeps its settings when the power goes. It does not where the memory holds somebody else's data.
+    pub storable: bool,
     /// Percent.
     pub battery: u8,
     pub charging: bool,
@@ -55,6 +61,8 @@ pub struct Fidoo {
     /// Minutes without a key press until the lights go out and until the keyboard sleeps, 0 for never.
     pub dark: u8,
     pub sleep: u8,
+    /// Bit n is set while place n holds a drawing.
+    pub drawn: u8,
 }
 
 mod cmd {
@@ -208,16 +216,17 @@ impl Via {
             motions: r[7],
             slots: r[8],
             build: [r[9], r[10], r[11]],
+            storable: r[13] != 0,
             ..Default::default()
         };
         self.state(&mut f)?;
         Ok(f)
     }
 
-    /// Reads again what changes by itself: the charge, the connection and the times of sleep.
+    /// Reads again what can change without the app: the charge, the connection, the times of sleep.
     pub fn state(&mut self, f: &mut Fidoo) -> Result<()> {
         let r = self.ask(&[cmd::LIGHT_GET, channel::FIDOO, extra::STATE], &[], 3)?;
-        (f.battery, f.charging, f.link, f.dark, f.sleep) = (r[3].min(100), r[4] != 0, r[5], r[7], r[8]);
+        (f.battery, f.charging, f.link, f.drawn, f.dark, f.sleep) = (r[3].min(100), r[4] != 0, r[5], r[6], r[7], r[8]);
         Ok(())
     }
 
@@ -238,11 +247,36 @@ impl Via {
 
     /// Sends bytes of a drawing, starting at `offset` in its memory.
     pub fn set_picture(&mut self, slot: u8, offset: usize, bytes: &[u8]) -> Result<()> {
-        for (n, part) in bytes.chunks(25).enumerate() {
-            let [lo, hi] = ((offset + n * 25) as u16).to_le_bytes();
+        for (n, part) in bytes.chunks(PICTURE_PART).enumerate() {
+            let [lo, hi] = ((offset + n * PICTURE_PART) as u16).to_le_bytes();
             self.set_extra(extra::PICTURE, &[&[slot, lo, hi, part.len() as u8], part].concat())?;
         }
         Ok(())
+    }
+
+    /// Throws a drawing away.
+    pub fn drop_picture(&mut self, slot: u8) -> Result<()> {
+        self.set_extra(extra::PICTURE, &[slot, 0, 0, 0])
+    }
+
+    /// Reads a drawing back. Nothing comes out of an empty place.
+    pub fn picture(&mut self, slot: u8, size: usize) -> Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(size);
+        while out.len() < size {
+            let n = PICTURE_PART.min(size - out.len());
+            let [lo, hi] = (out.len() as u16).to_le_bytes();
+            let r = self.ask(&[cmd::LIGHT_GET, channel::FIDOO, extra::PICTURE, slot, lo, hi], &[n as u8], 6)?;
+            if r[6] as usize != n {
+                return Ok(vec![]);
+            }
+            out.extend_from_slice(&r[7..7 + n]);
+        }
+        Ok(out)
+    }
+
+    /// Restarts the keyboard into its loader, which shows up as a drive. The firmware does it only on the cable.
+    pub fn open_loader(&mut self) -> Result<()> {
+        self.set_extra(extra::LOADER, b"LOAD")
     }
 
     pub fn set_own(&mut self, colours: [Rgb; 3]) -> Result<()> {
