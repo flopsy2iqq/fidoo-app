@@ -3,6 +3,8 @@
 //! every change of the lamps, and only then the next one follows. See `docs/PROTOCOL.md`.
 
 use crate::via::{Error, PACKET, Result, Transport};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
 /// Num, Caps and Scroll Lock are the bits 0, 1 and 2. All three at once begin a message.
@@ -42,6 +44,8 @@ pub struct Lamps<W: Wire> {
     /// Whether the keyboard has certainly seen the lamps that are on now, and how the locks were then.
     seen: Option<u8>,
     answer: Option<[u8; PACKET]>,
+    /// The app is about to end, and nothing new may begin.
+    closing: Arc<AtomicBool>,
 }
 
 fn checksum(bytes: &[u8]) -> u8 {
@@ -61,8 +65,8 @@ fn changes(packet: &[u8; PACKET]) -> Vec<u8> {
 }
 
 impl<W: Wire> Lamps<W> {
-    pub fn new(wire: W) -> Self {
-        Lamps { wire, lit: None, seen: None, answer: None }
+    pub fn new(wire: W, closing: Arc<AtomicBool>) -> Self {
+        Lamps { wire, lit: None, seen: None, answer: None, closing }
     }
 
     fn show(&mut self, lamps: u8) -> Result<()> {
@@ -145,6 +149,9 @@ impl<W: Wire> Transport for Lamps<W> {
         self.answer = None;
         let mut silent = 0;
         for _ in 0..TRIES {
+            if self.closing.load(Relaxed) {
+                break;
+            }
             match self.attempt(packet)? {
                 Ok(answer) => {
                     self.answer = Some(answer);
@@ -156,6 +163,7 @@ impl<W: Wire> Transport for Lamps<W> {
                 break;
             }
         }
+        // Let the lamps be right whatever comes next.
         self.give_back()?;
         Err(Error::Silent)
     }
@@ -195,7 +203,7 @@ pub mod tests {
     use crate::demo::DemoKeyboard;
     use crate::via::Via;
     use std::collections::VecDeque;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     /// The keyboard behind the dongle, as `firmware/qk61/fidoo.c` does it, but without a clock.
     pub struct Far {
@@ -336,7 +344,7 @@ pub mod tests {
 
     fn far_away() -> (Via, Air) {
         let air = Air::new(DemoKeyboard::new(Model::Qk61V2).with_fidoo());
-        (Via::new(Box::new(Lamps::new(air.clone()))), air)
+        (Via::new(Box::new(Lamps::new(air.clone(), Default::default()))), air)
     }
 
     /// The same example is in `docs/PROTOCOL.md` and in `firmware/test/fidoo_test.c`.
@@ -359,7 +367,7 @@ pub mod tests {
         assert_eq!(codes(&packet, &answer), spoken);
         let air = Air::new(DemoKeyboard::new(Model::Qk61V2));
         air.far().codes.extend(spoken);
-        assert_eq!(Lamps::new(air).listen(&packet).unwrap(), Some(answer));
+        assert_eq!(Lamps::new(air, Default::default()).listen(&packet).unwrap(), Some(answer));
     }
 
     #[test]
@@ -394,6 +402,20 @@ pub mod tests {
                 assert_eq!((far.lamps, far.open && trouble != Trouble::Lock(7)), (far.locks, false), "{trouble:?} at {place}");
             }
         }
+    }
+
+    #[test]
+    fn the_end_of_the_app_does_not_wait_for_the_end_of_a_long_talk() {
+        let air = Air::new(DemoKeyboard::new(Model::Qk61V2).with_fidoo());
+        let closing = Arc::new(AtomicBool::new(false));
+        let mut via = Via::new(Box::new(Lamps::new(air.clone(), closing.clone())));
+        via.version().unwrap();
+        closing.store(true, Relaxed);
+        let before = air.far().shown.len();
+        assert_eq!(via.version(), Err(Error::Silent));
+        let far = air.far();
+        assert!(far.shown.len() - before <= 2, "only the lamps go back");
+        assert_eq!(far.lamps, far.locks);
     }
 
     #[test]

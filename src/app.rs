@@ -673,8 +673,14 @@ impl App {
         }
         // Once nobody can send orders any more, the thread does those that are left and ends.
         self.worker.orders = std::sync::mpsc::channel().0;
-        let limit = Instant::now() + Duration::from_millis(1500);
-        while self.worker.events.recv_timeout(limit.saturating_duration_since(Instant::now())).is_ok() {}
+        let wait = || {
+            let limit = Instant::now() + Duration::from_millis(1500);
+            while self.worker.events.recv_timeout(limit.saturating_duration_since(Instant::now())).is_ok() {}
+        };
+        wait();
+        // It may be in the middle of a long talk through the dongle and has to put the lamps right.
+        self.worker.closing.store(true, std::sync::atomic::Ordering::Relaxed);
+        wait();
     }
 
     fn after_frame(&mut self, ctx: &egui::Context) {

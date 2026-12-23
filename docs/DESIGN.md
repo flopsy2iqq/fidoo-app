@@ -18,7 +18,8 @@
 | `board.rs` | The three keyboards: keys, effects, limits, vendor keycodes |
 | `keycodes.rs` | Keycodes as actions a person can read and search |
 | `via.rs` | The VIA raw HID protocol over a `Transport` |
-| `hid.rs` | Finding the keyboard and opening it |
+| `hid.rs` | Finding the keyboard or its dongle and opening it |
+| `lamps.rs` | The `Transport` through the dongle: packets made of lock lamps and media codes |
 | `demo.rs` | A keyboard made of memory, for the example mode and the tests |
 | `worker.rs` | The only thread that talks to the keyboard |
 | `draft.rs` | What the keyboard has and what the user wants, kept apart |
@@ -60,4 +61,6 @@ The QK61 V2 exists with at least two firmware generations that share one USB id.
 
 `36B0:3002` has the same settings interface as the keyboard, but with the factory firmware of the QK61 V2 it never answers on it: seven read commands were each sent six times to an awake keyboard, with no reply. The lock lamps do travel from the computer to the keyboard. Lighting one every ten seconds does not keep the keyboard awake: it went to sleep after about four minutes.
 
-The wireless module itself passes such packets on, but the keyboard's program has to fetch them. The factory's does not, Fidoo's does.
+The wireless module does not pass such packets on, whatever the firmware does. But the lamps of the locks reach the keyboard, and its media keys reach the computer, so the Fidoo firmware and `lamps.rs` talk with these. [PROTOCOL.md](PROTOCOL.md#through-the-dongle) describes how.
+
+This way is slow: a small question takes a fraction of a second, and reading everything takes many seconds. So behind the dongle the app keeps what it knows, asks only for digests, and reads what has changed. The lamps of a keyboard that does not understand them flicker at a question, so one that is known to have the factory's firmware is not asked at all.

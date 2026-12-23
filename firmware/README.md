@@ -4,7 +4,7 @@ A replacement for the factory firmware of the CIDOO QK61 V2. It is the [open QMK
 
 - 56 light modes for the keys and 22 for the indicator, next to the 45 and 5 of the factory;
 - eight drawings, painted key by key, with eight kinds of motion;
-- all settings through the 2.4 GHz dongle, without a cable;
+- all settings through the 2.4 GHz dongle, without a cable. The dongle passes no data, so [they travel in the lamps of the locks and in media keys](../docs/PROTOCOL.md#through-the-dongle);
 - the battery level in percent;
 - times of your own after which the lights go out and the keyboard falls asleep, or never does.
 

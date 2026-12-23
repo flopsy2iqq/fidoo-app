@@ -12,6 +12,8 @@ use crate::store::{Store, now};
 use crate::via::{Error, Fidoo, PICTURE_PART, Result, Transport, Via, changes, channel, digest, extra, value};
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel as pipe};
 use std::time::Duration;
 
@@ -100,6 +102,8 @@ pub enum Event {
 pub struct Worker {
     pub orders: Sender<Order>,
     pub events: Receiver<Event>,
+    /// Makes a long talk through the dongle end soon and in order.
+    pub closing: Arc<AtomicBool>,
 }
 
 pub fn start(demo: Option<Example>, store: Store, wake: impl Fn() + Send + 'static) -> Worker {
@@ -110,19 +114,34 @@ pub fn start(demo: Option<Example>, store: Store, wake: impl Fn() + Send + 'stat
         wake();
         sent
     };
+    let closing = Arc::new(AtomicBool::new(false));
+    let end = closing.clone();
     std::thread::spawn(move || match demo {
         Some(Example { model, fidoo }) => {
             let keyboard = DemoKeyboard::new(model);
             let link = Box::new(if fidoo { keyboard.with_fidoo() } else { keyboard });
             serve(&mut Session::new(Via::new(link), Board::new(model), store), &order_queue, &tell, || true);
         }
-        None => watch(store, &order_queue, &tell),
+        None => watch(store, &order_queue, &tell, &end),
     });
-    Worker { orders, events }
+    Worker { orders, events, closing }
+}
+
+/// How often a keyboard behind the dongle is asked before it has called. The lamps of one without the Fidoo firmware
+/// flicker at every question, so the app stops soon, and it does not even begin if it knows such a keyboard only.
+fn patience(store: &Store) -> u32 {
+    let seen: Vec<_> = Board::all().into_iter().filter_map(|m| store.last_seen(Board::new(m).id)).collect();
+    if seen.iter().any(|s| s.fidoo.is_some_and(|f| f.answers_by_radio())) {
+        u32::MAX
+    } else if seen.is_empty() {
+        4
+    } else {
+        0
+    }
 }
 
 /// Waits for a keyboard, serves it until it is gone, waits again.
-fn watch(store: Store, orders: &Receiver<Order>, tell: &dyn Fn(Event) -> bool) {
+fn watch(store: Store, orders: &Receiver<Order>, tell: &dyn Fn(Event) -> bool, closing: &Arc<AtomicBool>) {
     let mut finder = match Finder::new() {
         Ok(f) => f,
         Err(e) => {
@@ -131,14 +150,14 @@ fn watch(store: Store, orders: &Receiver<Order>, tell: &dyn Fn(Event) -> bool) {
         }
     };
     let mut last = None;
-    // The way through the dongle, and how many looks to wait there before the next question.
+    // The way through the dongle, how many looks to wait there before the next question, and how many are left.
     let mut line: Option<Lamps<Radio>> = None;
-    let (mut wait, mut pause) = (0, 1);
+    let (mut wait, mut pause, mut left) = (0u32, 1, 0);
     loop {
         let found = finder.look().unwrap_or(Found::Nothing);
         let news = last.as_ref() != Some(&found);
         if news {
-            (line, wait, pause) = (None, 0, 1);
+            (line, wait, pause, left) = (None, 0, 1, patience(&store));
         }
         let mut event = None;
         let session = match &found {
@@ -148,16 +167,15 @@ fn watch(store: Store, orders: &Receiver<Order>, tell: &dyn Fn(Event) -> bool) {
             }
             Found::Dongle { door } => {
                 event = Some(Event::Dongle);
-                // A keyboard with the Fidoo firmware calls when it wakes up. The lamps of any other one flicker at
-                // every question, so without a call the questions become rare.
+                // A keyboard with the Fidoo firmware calls when it wakes up. Without a call the questions become rare.
                 let called = line.as_mut().is_some_and(Lamps::calls);
-                line = line.take().or_else(|| finder.enter(door.as_ref()?).ok());
-                if wait > 0 && !called {
-                    wait -= 1;
-                    None
-                } else {
-                    (wait, pause) = (pause, (pause * 2).min(50));
+                line = line.take().or_else(|| finder.enter(door.as_ref()?, closing).ok());
+                if called || wait == 0 && left > 0 {
+                    (wait, pause, left) = (pause, (pause * 2).min(50), left.saturating_sub(1));
                     line.take().and_then(|l| Session::by_radio(Via::new(Box::new(l)), &store))
+                } else {
+                    wait = wait.saturating_sub(1);
+                    None
                 }
             }
             Found::Cable { model, path, version } if news => match finder.open(path) {
@@ -235,6 +253,8 @@ fn serve(
                     s.keep_original(&snapshot);
                     Some(Event::Connected { snapshot: Box::new(snapshot), radio: s.radio })
                 }
+                // It has fallen asleep, and it is up to the caller when to ask again.
+                Err(Trouble::Link(Error::Silent)) if s.radio => return true,
                 Err(t) => (!std::mem::replace(&mut told, true)).then_some(Event::Trouble(t)),
             };
             if event.is_some_and(|e| !tell(e)) {
@@ -377,7 +397,7 @@ impl Session {
     /// Reading all of it through the dongle takes half a minute. So the keyboard tells the digests of what it holds,
     /// and what has not changed since the last time comes from the copy.
     fn recall(&mut self) -> Result<Option<Snapshot>> {
-        let last = self.copy.clone().or_else(|| self.store.last_seen(self.board.id)).filter(|s| s.fits(&self.board));
+        let last = self.copy.clone().or_else(|| self.store.last_seen(self.board.id)).filter(|s| s.fits(&self.board) && s.knobs.is_empty());
         let (Some(mut s), Some(mut fidoo)) = (last, self.fidoo.filter(Fidoo::answers_by_radio)) else { return Ok(None) };
         if !std::mem::take(&mut self.fresh) {
             self.via.state(&mut fidoo)?;
@@ -746,7 +766,7 @@ mod tests {
         let mut cable = Session::new(Via::new(Box::new(demo.clone())), Board::new(Model::Qk61V2), store.clone());
         let known = cable.read().unwrap();
         let air = Air::new(demo.clone());
-        let enter = || Session::by_radio(Via::new(Box::new(Lamps::new(air.clone()))), &store).unwrap();
+        let enter = || Session::by_radio(Via::new(Box::new(Lamps::new(air.clone(), Default::default()))), &store).unwrap();
         let steps = |s: &mut Session, what: &dyn Fn(&mut Session)| {
             let before = air.far().shown.len();
             what(s);
@@ -785,6 +805,20 @@ mod tests {
         let news = s.read().unwrap();
         assert_eq!((news.layers[3][7], news.light.unwrap().effect), (0x4321, 101));
         assert_eq!((news.picture(5).len(), news.picture(6)), (0, &[3u8; 196][..]));
+    }
+
+    #[test]
+    fn the_lamps_of_a_keyboard_that_cannot_answer_do_not_flicker() {
+        let store = temporary("patience");
+        assert_eq!(patience(&store), 4, "nobody knows what is behind the dongle");
+        let see = |demo: DemoKeyboard| {
+            let mut s = Session::new(Via::new(Box::new(demo)), Board::new(Model::Qk61V2), store.clone());
+            store.remember(&s.read().unwrap()).unwrap();
+        };
+        see(DemoKeyboard::new(Model::Qk61V2));
+        assert_eq!(patience(&store), 0, "the factory's firmware");
+        see(DemoKeyboard::new(Model::Qk61V2).with_fidoo());
+        assert_eq!(patience(&store), u32::MAX);
     }
 
     #[test]
@@ -1004,5 +1038,112 @@ mod tests {
         let second = s.read().unwrap();
         assert_eq!((&first.layers, &first.knobs, &first.macros), (&second.layers, &second.knobs, &second.macros));
         println!("copy: {}", s.store.backup(&first).unwrap().display());
+    }
+
+    /// The real dongle that writes down everything that passes, with the time.
+    struct Noted {
+        radio: Radio,
+        file: std::fs::File,
+        start: std::time::Instant,
+        /// Every talk that begins anew waits once.
+        begun: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Noted {
+        fn note(&mut self, what: std::fmt::Arguments) {
+            use std::io::Write;
+            writeln!(self.file, "{:10.4} {what}", self.start.elapsed().as_secs_f64()).unwrap();
+        }
+    }
+
+    impl crate::lamps::Wire for Noted {
+        fn show(&mut self, lamps: u8) -> Result<()> {
+            self.note(format_args!("lamps {lamps}"));
+            self.radio.show(lamps)
+        }
+
+        fn locks(&mut self) -> u8 {
+            self.radio.locks()
+        }
+
+        fn code(&mut self, timeout: Duration) -> Result<Option<u8>> {
+            let code = self.radio.code(timeout)?;
+            match code {
+                Some(c) => self.note(format_args!("code {c:02x}")),
+                None if !timeout.is_zero() => self.note(format_args!("nothing for {timeout:?}")),
+                None => {}
+            }
+            Ok(code)
+        }
+
+        fn pause(&mut self, time: Duration) {
+            self.note(format_args!("begins anew"));
+            self.begun.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::thread::sleep(time);
+        }
+    }
+
+    /// Waits until the keyboard is behind the dongle, reads all of it there and compares it with the copy in
+    /// `FIDOO_BACK`. What it writes is what is there already. The whole talk goes to the file `FIDOO_NOTES`.
+    #[test]
+    #[ignore]
+    fn the_real_dongle_talks() {
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::time::Instant;
+        let (Some(copy), Some(notes)) = (std::env::var_os("FIDOO_BACK"), std::env::var_os("FIDOO_NOTES")) else { return };
+        let copy: Snapshot = crate::store::read(copy.as_ref()).unwrap();
+        let mut finder = Finder::new().unwrap();
+        let start = Instant::now();
+        let door = loop {
+            if let Ok(Found::Dongle { door: Some(d) }) = finder.look() {
+                break d;
+            }
+            assert!(start.elapsed() < Duration::from_secs(1200), "nobody has moved the switch");
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        println!("switched");
+        let begun = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let radio = finder.radio(&door).unwrap();
+        let file = std::fs::File::create(notes).unwrap();
+        let mut line = Lamps::new(Noted { radio, file, start: Instant::now(), begun: begun.clone() }, Default::default());
+        let start = Instant::now();
+        while !line.calls() && start.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        println!("the keyboard called after {:?}", start.elapsed());
+
+        let store = temporary("dongle");
+        let mut s = Session::by_radio(Via::new(Box::new(line)), &store).expect("no answer to the first question");
+        println!("{:?}", s.fidoo.unwrap());
+        let time = |what: &str, s: &mut Session, f: &mut dyn FnMut(&mut Session)| {
+            let (start, before) = (Instant::now(), begun.load(Relaxed));
+            f(s);
+            println!("{what}: {:?}, begun anew {} times", start.elapsed(), begun.load(Relaxed) - before);
+        };
+        let mut all = None;
+        time("all of it", &mut s, &mut |s| all = Some(s.read().unwrap()));
+        let all = all.unwrap();
+        println!("lights {:?} {:?}\n  were {:?} {:?}", all.light, all.lamp, copy.light, copy.lamp);
+        assert_eq!((&all.layers, &all.macros), (&copy.layers, &copy.macros), "not as in the copy");
+        time("only the news", &mut s, &mut |s| {
+            let again = s.read().unwrap();
+            assert_eq!((again.layers, again.macros, again.light), (all.layers.clone(), all.macros.clone(), all.light));
+        });
+        time("a key", &mut s, &mut |s| s.via.write_key(0, 0, 0, all.layers[0][0]).unwrap());
+        let brightness = all.light.unwrap().brightness;
+        time("a light", &mut s, &mut |s| s.via.set_light(channel::BACKLIGHT, value::BRIGHTNESS, [brightness, 0]).unwrap());
+
+        let (before, mut times) = (begun.load(Relaxed), vec![]);
+        for n in 0..100 {
+            let start = Instant::now();
+            s.state().unwrap();
+            times.push(start.elapsed().as_millis());
+            if n % 10 == 9 {
+                s.via.rest();
+            }
+        }
+        times.sort();
+        println!("100 small questions: {}, {}, {} ms (the fastest, the middle, the slowest)", times[0], times[50], times[99]);
+        println!("begun anew {} times", begun.load(Relaxed) - before);
     }
 }

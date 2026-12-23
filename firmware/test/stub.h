@@ -142,6 +142,8 @@ extern uint16_t          Spi_Interval, Systick_Interval_Count;
 extern volatile uint8_t  app_2g4_data_send, app_2g4_data_rev;
 uint8_t app_2g4_buffer_empty(void);
 void    User_bluetooth_send_keyboard(uint8_t *report, uint32_t length);
+extern uint8_t g_es_spi_rx_buf[USER_KEYBOARD_LENGTH];
+void    es_spi_send_recv_by_dma(uint32_t num, uint8_t *rx_buf, uint8_t *tx_buf);
 #define INIT_WIN_NLOCK 0
 void    layer_on(uint8_t layer);
 void    layer_off(uint8_t layer);

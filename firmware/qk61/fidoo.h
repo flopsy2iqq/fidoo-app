@@ -30,6 +30,7 @@ bool fidoo_dark(void);
 bool fidoo_may_sleep(void);
 void fidoo_sleep_refused(void);
 
-/* The talk through the dongle. The first one is called from an interrupt. */
+/* The line to the wireless module and the talk through the dongle. The first two are called from an interrupt. */
+bool    fidoo_line(void);
 uint8_t fidoo_lamps(uint8_t lamps);
 void    fidoo_radio_answer(const uint8_t *data, uint8_t length);

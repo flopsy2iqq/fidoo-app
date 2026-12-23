@@ -147,6 +147,20 @@ static bool blank(uint32_t address, uint32_t size) {
 
 static bool line_free(void) { return !Init_Spi_Power_Up && !Spi_Send_Recv_Flg && !gpio_read_pin(ES_SPI_ACK_IO); }
 
+/* Says every 2 ms whether a key may go to the wireless module. Were one edge of its line lost, no key would leave the
+ * keyboard until the next start. So a line that has not moved for 200 ms counts as free again, and an answer that still
+ * holds it is thrown away. */
+bool fidoo_line(void) {
+    static uint8_t busy;
+    if (line_free()) {
+        busy = 0;
+    } else if (++busy == 100) {
+        if (gpio_read_pin(ES_SPI_ACK_IO)) es_spi_send_recv_by_dma(USER_KEYBOARD_LENGTH, g_es_spi_rx_buf, (uint8_t *)0x1000);
+        Spi_Send_Recv_Flg = 0;
+    }
+    return !busy;
+}
+
 /* The processor stands still while the flash memory works. Let the LEDs and the wireless module finish first. */
 static void settle(void) {
     const uint32_t start = timer_read32();

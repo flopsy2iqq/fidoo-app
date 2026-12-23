@@ -99,7 +99,15 @@ uint16_t          Spi_Interval = SPI_DELAY_RF_TIME, Systick_Interval_Count;
 rgb_led_t         rgb_matrix_ws2812_array[RGB_MATRIX_LED_COUNT];
 
 static bool powered = true;
-uint8_t     gpio_read_pin(uint8_t pin) { return 0; }
+static bool line_up; /* the module holds its line */
+uint8_t     gpio_read_pin(uint8_t pin) { return pin == ES_SPI_ACK_IO && line_up; }
+uint8_t     g_es_spi_rx_buf[USER_KEYBOARD_LENGTH];
+static int  thrown_away;
+void        es_spi_send_recv_by_dma(uint32_t num, uint8_t *rx_buf, uint8_t *tx_buf) {
+    expect(num == USER_KEYBOARD_LENGTH && rx_buf == g_es_spi_rx_buf && line_up);
+    line_up = false;
+    thrown_away++;
+}
 void        User_Sleep(void) { powered = false; }
 void        User_Wakeup(void) { powered = true; }
 static int  factory_saves, factory_pictures;
@@ -202,7 +210,7 @@ void User_bluetooth_send_keyboard(uint8_t *report, uint32_t length) {
 /* The timer interrupt of the port, every 2 ms. */
 static void tick(void) {
     if (Keyboard_Info.Key_Mode != QMK_USB_MODE && !module.deaf && !Init_Spi_Power_Up) {
-        if (Spi_Send_Recv_Flg) { /* the module has dealt with the wish to sleep */
+        if (Spi_Send_Recv_Flg && Keyboard_Status.System_Work_Status) { /* the module has dealt with the wish to sleep */
             Spi_Send_Recv_Flg = 0;
             if (module.night == SLEEPS) {
                 Keyboard_Status.System_Sleep_Mode = 1;
@@ -213,7 +221,7 @@ static void tick(void) {
         } else if (Keyboard_Status.System_Work_Status && !Keyboard_Status.System_Sleep_Mode) {
             Spi_Send_Recv_Flg = 1;
             module.asked_to_sleep++;
-        } else if (!app_2g4_buffer_empty()) {
+        } else if (!Keyboard_Status.System_Work_Status && fidoo_line() && !app_2g4_buffer_empty()) {
             const uint8_t *const report = module.ring[app_2g4_data_send];
             if (report[0] == CON_REPORT_ID) module.codes[module.heard++ % 8192] = report[1] | report[2] << 8;
             else expect(report[1] == (uint8_t)module.keys++);
@@ -225,7 +233,7 @@ static void tick(void) {
     }
     if (++Systick_Interval_Count >= Spi_Interval) {
         Systick_Interval_Count = 0;
-        if (!module.deaf && !Keyboard_Status.System_Work_Status) {
+        if (!module.deaf && !Keyboard_Status.System_Work_Status && line_free()) {
             module.looks++;
             Keyboard_Status.System_Led_Status = fidoo_lamps(module.lamps);
         }
@@ -915,6 +923,25 @@ static void after_the_monkey(int n) {
     expect(all_set(1));
 }
 
+/* An edge of the line is lost, or an answer stays in the module, or both: after a moment the keys go out again. */
+static void stuck_line(int number) {
+    Keyboard_Info.Key_Mode = QMK_2P4G_MODE;
+    live(1000);
+    for (int n = 0; n < 5; n++) {
+        const unsigned heard  = module.heard;
+        const int      thrown = thrown_away;
+        line_up           = number > 0;
+        Spi_Send_Recv_Flg = number != 1;
+        send_code(5);
+        live(150);
+        expect(module.heard == heard);
+        live(60);
+        expect(module.heard == heard + 1 && line_free() && thrown_away == thrown + (number > 0));
+        live(100);
+        expect(module.heard == heard + 1 && thrown_away == thrown + (number > 0));
+    }
+}
+
 int main(void) {
     flash = mmap(NULL, sizeof *flash, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     expect(flash != MAP_FAILED);
@@ -975,6 +1002,7 @@ int main(void) {
     plug_in(through_all, 0);
     plug_in(by_radio, 0);
     plug_in(digests, 0);
+    for (int n = 0; n < 3; n++) plug_in(stuck_line, n);
     for (int n = 0; n < 8; n++) plug_in(cut_off, n);
     for (int n = 0; n < 4; n++) plug_in(mad_lamps, n);
     plug_in(in_the_dark, 0);

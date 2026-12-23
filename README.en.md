@@ -79,7 +79,7 @@ The source and the checks are described in [firmware](firmware/README.md). There
 
 With the factory firmware settings are changed over the cable only: set the switch on the keyboard to cable mode. The 2.4 GHz dongle carries nothing but key presses. Once the app has read the keyboard over the cable, you can prepare the keymap and lighting over the dongle too: the edits wait for the next connection.
 
-With the Fidoo firmware no cable is needed. If the keyboard is asleep, new lighting waits until you press any key on it.
+With the Fidoo firmware of version 0.1.5 or later no cable is needed. The dongle passes no data of programs, so Fidoo talks to the keyboard with the lamps of Num, Caps and Scroll Lock, and the keyboard answers with codes of media keys that mean nothing to the system. This is slower than the cable: lighting changes in a fraction of a second, and the first reading of an unknown keyboard takes about a minute. After that the app reads only what has changed. If the keyboard is asleep, new lighting waits until you press any key on it.
 
 ## Linux
 

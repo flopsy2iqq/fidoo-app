@@ -5,6 +5,8 @@ use crate::lamps::{CODES, Lamps, Wire};
 use crate::via::{Error, PACKET, Result, Transport};
 use hidapi::{HidApi, HidDevice};
 use std::ffi::CString;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 const VIA_USAGE: (u16, u16) = (0xFF60, 0x61);
@@ -82,9 +84,13 @@ impl Finder {
     }
 
     /// Opens the way through the dongle. Whether anybody is there shows the first question.
-    pub fn enter(&self, door: &Door) -> Result<Lamps<Radio>> {
-        let lamps: Result<Vec<_>> = door.keyboards.iter().map(|(path, report)| Lamp::open(&self.api, path, *report)).collect();
-        Ok(Lamps::new(Radio { lamps: lamps?, media: self.api.open_path(&door.media).map_err(io)? }))
+    pub fn enter(&self, door: &Door, closing: &Arc<AtomicBool>) -> Result<Lamps<Radio>> {
+        Ok(Lamps::new(self.radio(door)?, closing.clone()))
+    }
+
+    pub fn radio(&self, door: &Door) -> Result<Radio> {
+        let lamps: Result<_> = door.keyboards.iter().map(|(path, report)| Lamp::open(&self.api, path, *report)).collect();
+        Ok(Radio { lamps: lamps?, media: self.api.open_path(&door.media).map_err(io)? })
     }
 }
 
@@ -263,8 +269,7 @@ mod tests {
         let mut finder = Finder::new().unwrap();
         let Found::Dongle { door: Some(door) } = finder.look().unwrap() else { panic!("no dongle, or the keyboard is on the cable") };
         println!("{door:#?}");
-        let lamps = door.keyboards.iter().map(|(path, report)| Lamp::open(&finder.api, path, *report).unwrap()).collect();
-        let mut radio = Radio { lamps, media: finder.api.open_path(&door.media).unwrap() };
+        let mut radio = finder.radio(&door).unwrap();
         let times = [(); 10].map(|()| {
             let start = Instant::now();
             let locks = radio.locks();

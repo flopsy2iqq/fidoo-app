@@ -137,6 +137,11 @@ CHANGES = {
             1,
         ),
         ("        eeconfig_disable();\n", "        fidoo_forget();\n        eeconfig_disable();\n", 1),
+        # Numbers of one byte begin anew by themselves, and nobody counts that far.
+        *(
+            (f"        if ({count} >= 255) {{\n            {count} = 0;\n        }}\n", "", 1)
+            for count in ("Systick_Led_Count", "Logo_Flash_Count", "Logo_Led_Count", "Batt_Led_Count")
+        ),
     ],
     # The factory's radio test starts when a status of the module looks a certain way. Nobody needs it.
     f"{KEYBOARD}/common/user_emi.h": [("extern bool Emi_Test_Start;\n", "enum { Emi_Test_Start = 0 };\n", 1)],
@@ -144,6 +149,11 @@ CHANGES = {
     f"{KEYBOARD}/common/user_spi.c": [
         one_name,
         ("\n        if (0XBB == Data[10]) {\n            Emi_Test_Start = true;\n            Emi_Init();\n        }\n", "", 1),
+        (
+            "    if ((!app_2g4_buffer_empty()) && (!Spi_Send_Recv_Flg) && (!gpio_read_pin(ES_SPI_ACK_IO))) {\n",
+            "    if (fidoo_line() && !app_2g4_buffer_empty()) {\n",
+            1,
+        ),
         ("                    if (Usb_Change_Mode_Wakeup) {\n", "                    if (Usb_Change_Mode_Wakeup && fidoo_may_sleep()) {\n", 1),
         (
             "            Keyboard_Status.System_Led_Status = Data[7];\n",
@@ -168,6 +178,15 @@ CHANGES = {
         ("|| (!Led_Power_Up)) {", "|| (!Led_Power_Up) || fidoo_dark()) {", 1),
     ],
     f"{KEYBOARD}/common/user_system.c": [
+        # The same level is there already from the line before last.
+        *(
+            (f"    {level}({pin});\n    gpio_set_pin_output({pin});\n    {level}({pin});\n", f"    {level}({pin});\n    gpio_set_pin_output({pin});\n", 1)
+            for level, pin in (
+                ("gpio_write_pin_low", "ES_LED_POWER_IO"),
+                ("gpio_write_pin_high", "ES_SDB_POWER_IO"),
+                ("gpio_write_pin_high", "ES_WUKEUP_IO"),
+            )
+        ),
         (
             "    Led_Power_Up = false;\n    Emi_Test_Start = false;\n",
             "    Led_Power_Up = false;\n    fidoo_awake();\n",
