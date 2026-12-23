@@ -1,0 +1,54 @@
+name: Firmware
+
+on:
+  push:
+    paths: [".github/workflows/firmware.yml", "firmware/**", "light/**"]
+  pull_request:
+    paths: [".github/workflows/firmware.yml", "firmware/**", "light/**"]
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  # The open QMK port for this keyboard, https://github.com/aliveoutside/qmk_firmware
+  PORT: d4da628a4a7cb9c77aa4229891784e3dc2aa9ef3
+
+jobs:
+  qk61-v2:
+    strategy:
+      fail-fast: false
+      matrix:
+        lto: ["yes", "no"]
+    runs-on: ubuntu-latest
+    container: ghcr.io/qmk/qmk_cli@sha256:2dc05fc9f32efebd6b05c2b8676ee548358bc7e151e9dbf4dac6b6eed4513b07
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the open port
+        run: |
+          git config --global --add safe.directory '*'
+          git init -q qmk
+          cd qmk
+          git remote add origin https://github.com/aliveoutside/qmk_firmware
+          git fetch -q --depth 1 origin "$PORT"
+          git checkout -q FETCH_HEAD
+          git submodule update -q --init --depth 1 lib/chibios lib/chibios-contrib lib/lufa lib/printf
+      - run: python3 firmware/qk61/apply.py qmk
+      # Without the version the marks in the memory of the keyboard never change, so an update keeps the keymap.
+      - name: Build
+        run: |
+          make -r -R -C qmk -f builddefs/build_keyboard.mk KEYBOARD=qk61 KEYMAP=default QMK_BIN=qmk \
+            SILENT=false SKIP_GIT=yes SKIP_VERSION=yes LTO_ENABLE=${{ matrix.lto }} -j"$(nproc)"
+      - run: python3 firmware/qk61/check.py qmk/qk61_default.bin qmk/.build/qk61_default.elf
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: qk61-v2-lto-${{ matrix.lto }}
+          path: |
+            qmk/qk61_default.bin
+            qmk/.build/qk61_default.elf
+            qmk/.build/qk61_default.map
+          if-no-files-found: ignore

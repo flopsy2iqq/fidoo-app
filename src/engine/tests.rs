@@ -195,3 +195,34 @@ fn sheets() {
     }
     sheet.save(folder.join("lamps.png")).unwrap();
 }
+
+/// The firmware knows the places of the keys from a table. It has to say the same as `Grid`, so it is made here:
+/// `FIDOO_WRITE=1 cargo test the_firmware_table` writes it anew.
+#[test]
+fn the_firmware_table_has_the_same_places() {
+    let grid = Grid::new(&Board::new(Model::Qk61V2));
+    let mut text = format!(
+        "/* The places of the keys in the order of the LEDs. Made by a test of Fidoo App, see src/engine/tests.rs.\n \
+         *\n * SPDX-License-Identifier: GPL-2.0-or-later\n */\n#pragma once\n\n\
+         #define SPOT_COUNT {}\n#define SPOT_COLS {}\n#define SPOT_ROWS {}\n\n\
+         static const light_spot spots[SPOT_COUNT] = {{\n",
+        grid.spots.len(),
+        grid.cols,
+        grid.rows
+    );
+    for row in grid.spots.chunk_by(|a, b| a.row == b.row) {
+        for part in row.chunks(5) {
+            let cells: Vec<String> = part
+                .iter()
+                .map(|s| format!("{{{}, {}, {}, {}, {}, {}}},", s.x, s.y, s.half, s.row, s.from, s.to))
+                .collect();
+            text += &format!("    {}\n", cells.join(" "));
+        }
+    }
+    text += "};\n";
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/firmware/qk61/spots.h");
+    if std::env::var_os("FIDOO_WRITE").is_some() {
+        std::fs::write(path, &text).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap_or_default().replace("\r\n", "\n"), text);
+}

@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Turns a checkout of the open QMK port for the CIDOO QK61 into the Fidoo firmware.
+
+usage: apply.py <QMK folder>
+
+Every change names the text that it replaces, so a different version of the port stops here instead of
+giving a keyboard that does something else.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+"""
+import pathlib
+import shutil
+import sys
+
+KEYBOARD = "keyboards/qk61"
+ENGINE = "light kit text nature space motion scenes games typing lamp".split()
+
+# path: [(old text, new text, how often the old text is there)]. A missing old text means "at the end".
+CHANGES = {
+    f"{KEYBOARD}/rules.mk": [
+        (None, "\n# Fidoo\nRGB_MATRIX_CUSTOM_KB = yes\nSRC += fidoo.c\n" + "".join(f"SRC += light/{n}.c\n" for n in ENGINE), 1),
+    ],
+    f"{KEYBOARD}/config.h": [
+        # The names of the factory's firmware: paired computers keep recognising the keyboard.
+        ('#define USER_BlE1_NAME              "QK61-1"', '#define USER_BlE1_NAME              "CIDOO QK61-1"', 1),
+        ('#define USER_BlE2_NAME              "QK61-2"', '#define USER_BlE2_NAME              "CIDOO QK61-2"', 1),
+        ('#define USER_BlE3_NAME              "QK61-3"', '#define USER_BlE3_NAME              "CIDOO QK61-3"', 1),
+        (None, "\n#define RGB_MATRIX_DEFAULT_MODE RGB_MATRIX_CUSTOM_fidoo\n", 1),
+    ],
+    f"{KEYBOARD}/common/rdmctmzt_common.h": [
+        ('#include "user_system.h"\n', '#include "user_system.h"\n#include "fidoo.h"\n', 1),
+        # The keycodes in the order of the factory's firmware, so that a keymap from there stays right.
+        ("    U_EE_CLR,\n    QMK_DEBOUNCE,\n#if LOGO_LED_ENABLE", "    U_EE_CLR,\n#if LOGO_LED_ENABLE", 1),
+        (
+            "    LOGO_SPD,\n#endif\n    QMK_KB_2P4G_PAIR,",
+            "    LOGO_SPD,\n#endif\n    QMK_DEBOUNCE,\n    QMK_KB_2P4G_PAIR,",
+            1,
+        ),
+    ],
+    f"{KEYBOARD}/common/user_eeprom.c": [
+        # The table has 64 bytes more than the memory, but the limits did not count them: the last 64 bytes
+        # of the macros were lost, and a damaged log could write behind the table.
+        ("#define NB_OF_VAR             (EEPROM_SIZE)\n", "#define NB_OF_VAR             (EEPROM_SIZE + NB_OF_PRIVATE_VAR)\n", 1),
+        (
+            "            if(((*(__IO uint32_t *)var_idx) >> 16) < NB_OF_VAR)\n",
+            "            if(((*(__IO uint32_t *)var_idx) >> 16) < (NB_OF_VAR / 2 + 1))\n",
+            2,
+        ),
+    ],
+    f"{KEYBOARD}/common/rdmctmzt_common.c": [
+        ("            Spi_Main_Loop();\n", "            Spi_Main_Loop();\n            fidoo_radio();\n", 1),
+        # Without the matrix no frame is ever drawn, and the settings were never saved.
+        (
+            "(gpio_read_pin(ES_SPI_ACK_IO)) || (!Led_Flash_Busy)) {",
+            "(gpio_read_pin(ES_SPI_ACK_IO)) || (!Led_Flash_Busy && rgb_matrix_is_enabled())) {",
+            1,
+        ),
+        ("        eeconfig_disable();\n", "        fidoo_forget();\n        eeconfig_disable();\n", 1),
+    ],
+    f"{KEYBOARD}/common/user_spi.c": [
+        ("                    if (Usb_Change_Mode_Wakeup) {\n", "                    if (Usb_Change_Mode_Wakeup && fidoo_may_sleep()) {\n", 1),
+        (
+            "            Keyboard_Status.System_Led_Status = Data[7];\n",
+            "            Keyboard_Status.System_Led_Status = Data[7];\n"
+            "            if (Data[0x13] == 0xBB) {\n                fidoo_radio_waiting();\n            }\n",
+            1,
+        ),
+        (
+            "        } else if (Data[2] == USER_KEYBOARD_SLEEP) {\n",
+            "        } else if (Data[2] == 0x19) {\n            fidoo_radio_data(&Data[3]);\n"
+            "        } else if (Data[2] == USER_KEYBOARD_SLEEP) {\n",
+            1,
+        ),
+        (
+            "            } else if (Data[3] == USER_SLEEP_FIAL) {\n",
+            "            } else if (Data[3] == USER_SLEEP_FIAL) {\n                fidoo_sleep_refused();\n",
+            1,
+        ),
+        # The bytes of a packet must not start the radio test of the factory.
+        ("        if (0XBB == Data[10]) {\n", "        if (0XBB == Data[10] && Data[2] != 0x19) {\n", 1),
+    ],
+    f"{KEYBOARD}/common/three_mode.c": [
+        (
+            "void es_send_raw_hid(uint8_t *data, uint8_t length) {\n",
+            "void es_send_raw_hid(uint8_t *data, uint8_t length) {\n"
+            "    if (Keyboard_Info.Key_Mode == QMK_2P4G_MODE) {\n        fidoo_radio_answer(data, length);\n        return;\n    }\n",
+            1,
+        ),
+    ],
+    f"{KEYBOARD}/common/user_led_custom.c": [
+        ("|| (!Led_Power_Up)) {", "|| (!Led_Power_Up) || fidoo_dark()) {", 1),
+    ],
+    f"{KEYBOARD}/common/user_system.c": [
+        (
+            "    Led_Power_Up = false;\n    Emi_Test_Start = false;\n",
+            "    Led_Power_Up = false;\n    Emi_Test_Start = false;\n    fidoo_awake();\n",
+            1,
+        ),
+        (
+            '    printf("2P4G:%d BLE:%d POS:%d MODE:%d\\n", mode_2p4g, mode_ble, position, Keyboard_Info.Key_Mode);\n',
+            "    (void)mode_2p4g;\n    (void)mode_ble;\n    (void)position;\n",
+            1,
+        ),
+    ],
+    f"{KEYBOARD}/qk61.c": [
+        (
+            "    eeprom_driver_init();       // EEPROM initialization\n",
+            "    eeprom_driver_init();       // EEPROM initialization\n    fidoo_start();\n",
+            1,
+        ),
+        (
+            "    if (Keyboard_Info.Logo_Only == LOGO_ONLY_ON) {\n        rgb_matrix_set_color_all(0, 0, 0);\n    }\n    Logo_Mode_Show();\n",
+            "    fidoo_hide_keys();\n",
+            1,
+        ),
+        # The key of Caps Lock takes part in the picture while Caps Lock is off.
+        ("        } else {\n            rgb_matrix_set_color(LED_CAP_INDEX, 0, 0, 0);\n        }\n", "        }\n", 1),
+        (
+            "    Usb_Change_Mode_Delay = 0;\n    Usb_Change_Mode_Wakeup = false;\n",
+            "    Usb_Change_Mode_Delay = 0;\n    Usb_Change_Mode_Wakeup = false;\n"
+            "    if (!fidoo_record(keycode, record)) {\n        return false;\n    }\n",
+            1,
+        ),
+    ],
+    # The next two only make the program smaller: they were the last users of floating point and of rand().
+    "lib/chibios-contrib/os/common/ext/CMSIS/ES32/FS026/md/md_rcu.c": [
+        ("    double      fration;\n", "", 1),
+        (
+            "    fration = (double)md_rcu_get_pll0_fn(rcu) + ((double)md_rcu_get_pll0_fk(rcu) / (1 << 19));\n"
+            "    PLL0_Frequency = (uint32_t)(PLL0_Ref_Frequency * fration / (1 << (md_rcu_get_pll0_fm(rcu) + 3)));\n",
+            "    PLL0_Frequency = (uint32_t)(((uint64_t)PLL0_Ref_Frequency * (((uint64_t)md_rcu_get_pll0_fn(rcu) << 19) +\n"
+            "                                 md_rcu_get_pll0_fk(rcu))) >> (md_rcu_get_pll0_fm(rcu) + 22));\n",
+            1,
+        ),
+    ],
+    "quantum/rgb_matrix/animations/digital_rain_anim.h": [
+        ("rand() < RAND_MAX / RGB_DIGITAL_RAIN_DROPS", "random8_max(RGB_DIGITAL_RAIN_DROPS) == 0", 1),
+    ],
+}
+
+
+def changed(raw: bytes, changes) -> bytes:
+    """The text after the changes, with the line ends that it had."""
+    text = raw.decode("latin-1")
+    windows = "\r\n" in text
+    text = text.replace("\r\n", "\n")
+    for old, new, times in changes:
+        if old is None:
+            text = text.rstrip("\n") + "\n" + new
+            continue
+        found = text.count(old)
+        if found != times:
+            raise ValueError(f"found {found} times instead of {times}:\n{old}")
+        text = text.replace(old, new)
+    if windows:
+        text = text.replace("\n", "\r\n")
+    return text.encode("latin-1")
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    qmk, here = pathlib.Path(sys.argv[1]), pathlib.Path(__file__).resolve().parent
+    # First everything is tried, then everything is written.
+    results = {}
+    for path, changes in CHANGES.items():
+        try:
+            results[path] = changed((qmk / path).read_bytes(), changes)
+        except ValueError as e:
+            sys.exit(f"{path}: {e}")
+    for path, data in results.items():
+        (qmk / path).write_bytes(data)
+    keyboard = qmk / KEYBOARD
+    for name in ("fidoo.c", "fidoo.h", "rgb_matrix_kb.inc", "spots.h"):
+        shutil.copy(here / name, keyboard / name)
+    (keyboard / "light").mkdir(exist_ok=True)
+    for file in (here.parent.parent / "light").glob("*.[ch]"):
+        shutil.copy(file, keyboard / "light" / file.name)
+    print(f"changed {len(results)} files")
+
+
+if __name__ == "__main__":
+    main()
