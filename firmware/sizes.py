@@ -19,7 +19,7 @@ def main() -> None:
     files = collections.defaultdict(collections.Counter)
     text = text[text.index("Linker script and memory map"):]
     part = re.compile(r"^ (\.[\w.$*]+)\s+0x([0-9a-f]{8,16})\s+0x([0-9a-f]+) (\S+)$", re.M)
-    for name, address, size, file in part.findall(re.sub(r"\n {10,}(?=0x)", " ", text)):
+    for name, address, size, file in part.findall(re.sub(r"^( \.[\w.$*]+)\n +(?=0x)", r"\1 ", text, flags=re.M)):
         kind = {"text": "program", "rodata": "tables", "data": "tables", "bss": "ram", "noinit": "ram"}.get(name.split(".")[1])
         if kind and int(address, 16):
             files[re.sub(r".*obj_\w+/|.*/(?=lib)", "", file)][kind] += int(size, 16)

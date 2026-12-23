@@ -43,6 +43,7 @@ jobs:
           make -r -R -C qmk -f builddefs/build_keyboard.mk KEYBOARD=qk61 KEYMAP=default QMK_BIN=qmk \
             SILENT=false SKIP_GIT=yes SKIP_VERSION=yes LTO_ENABLE=${{ matrix.lto }} -j"$(nproc)"
       - run: python3 firmware/sizes.py qmk/.build/qk61_default.elf qmk/.build/qk61_default.map
+      - run: python3 firmware/stack.py qmk/.build/qk61_default.elf
       - run: python3 firmware/qk61/check.py qmk/qk61_default.bin qmk/.build/qk61_default.elf
       - if: always()
         uses: actions/upload-artifact@v7
