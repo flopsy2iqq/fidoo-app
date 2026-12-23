@@ -131,6 +131,7 @@ fn serve(
             let event = match s.read() {
                 Ok(snapshot) => {
                     known = true;
+                    s.keep_original(&snapshot);
                     Some(Event::Connected(Box::new(snapshot)))
                 }
                 Err(t) => (!std::mem::replace(&mut told, true)).then_some(Event::Trouble(t)),
@@ -226,6 +227,14 @@ impl Session {
         self.via.set_light(ch, value::BRIGHTNESS, [l.brightness, 0])?;
         self.via.set_light(ch, value::SPEED, [l.speed, 0])?;
         self.via.set_light(ch, value::COLOUR, [l.hue, l.sat])
+    }
+
+    /// The very first keymap seen is saved at once, so there is always a way back to it.
+    fn keep_original(&self, snapshot: &Snapshot) {
+        if self.store.backups(self.board.id).is_empty() {
+            // A failure here loses nothing: a write makes its own copy and stops without it.
+            let _ = self.store.backup(snapshot);
+        }
     }
 
     fn back_up(&mut self) -> Outcome<Snapshot> {
@@ -329,6 +338,19 @@ mod tests {
         let (mut s, demo) = session(Model::Qk61V1, "outside");
         s.write(&[(Place { layer: 9, spot: Spot::Cell(0) }, 4)], None).unwrap();
         assert_eq!(demo.memory.lock().unwrap().writes, 0);
+    }
+
+    #[test]
+    fn the_first_keymap_is_kept_once() {
+        let (mut s, demo) = session(Model::Qk75, "original");
+        let first = s.read().unwrap();
+        s.keep_original(&first);
+        demo.memory.lock().unwrap().layers[0][0] = 0x1234;
+        let second = s.read().unwrap();
+        s.keep_original(&second);
+        let saved = s.store.backups("qk75");
+        assert_eq!(saved.len(), 1);
+        assert_eq!(crate::store::read::<Snapshot>(&saved[0].path).unwrap().layers, first.layers);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 ## Rules that must not be broken
 
-1. Connecting a keyboard only reads it.
+1. Connecting a keyboard only reads it. The first keymap ever read is saved as a backup.
 2. Every keymap or macro write starts with a backup file that is read back and compared. No backup, no write.
 3. Only changed keys are written, then the whole keymap is read again and compared.
 4. The commands for keymap reset (`06`), EEPROM reset (`0A`), bootloader (`0B`) and macro reset (`10`) are not implemented at all.

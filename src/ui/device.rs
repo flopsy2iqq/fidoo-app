@@ -89,8 +89,8 @@ impl App {
 
     fn copies(&mut self, ui: &mut Ui, work: &mut Work) {
         ui.label(tr(
-            "Программа сохраняет копию перед каждой записью. Копия открывается в черновик и сама в клавиатуру не попадает.",
-            "The app saves a copy before every write. A copy opens in the draft and never goes to the keyboard by itself.",
+            "Программа сохраняет копию при первом подключении и перед каждой записью. Копия открывается в черновик и сама в клавиатуру не попадает.",
+            "The app saves a copy on the first connection and before every write. A copy opens in the draft and never goes to the keyboard by itself.",
         ));
         ui.add_space(4.0);
         ui.horizontal(|ui| {

@@ -33,7 +33,7 @@ No keyboard at hand? Any model can be opened as an example from the first screen
 
 ## Your keymap is safe
 
-When a keyboard is connected, Fidoo only reads it. Edits collect in a draft, and nothing changes in the keyboard until you press "Write to the keyboard".
+When a keyboard is connected, Fidoo only reads it, and on the first connection it also saves the keymap to a file. Edits collect in a draft, and nothing changes in the keyboard until you press "Write to the keyboard".
 
 When writing, the app:
 

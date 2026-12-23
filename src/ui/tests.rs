@@ -71,7 +71,7 @@ fn an_edit_stays_in_the_draft_until_it_is_confirmed_and_is_backed_up() {
     let work = app(&w).work().unwrap();
     assert_eq!(work.draft.code(cell(0, CAPS)), 0x29);
     assert_eq!(work.draft.base().get(cell(0, CAPS)), Some(0x39), "the keyboard must not change yet");
-    assert!(store.backups("qk61-v2").is_empty());
+    assert_eq!(store.backups("qk61-v2").len(), 1, "the original is saved on the first connection");
 
     click(&mut w, "Записать в клавиатуру");
     assert_eq!(app(&w).work().unwrap().draft.base().get(cell(0, CAPS)), Some(0x39), "it only asked so far");
@@ -79,7 +79,7 @@ fn an_edit_stays_in_the_draft_until_it_is_confirmed_and_is_backed_up() {
     wait(&mut w, |a| a.work().unwrap().draft.waiting() == 0);
     assert_eq!(app(&w).work().unwrap().draft.base().get(cell(0, CAPS)), Some(0x29));
     let copies = store.backups("qk61-v2");
-    assert_eq!(copies.len(), 1);
+    assert_eq!(copies.len(), 2);
     let copy: crate::draft::Snapshot = crate::store::read(&copies[0].path).unwrap();
     assert_eq!(copy.get(cell(0, CAPS)), Some(0x39), "the copy holds the keymap from before the write");
 }
@@ -95,7 +95,7 @@ fn saying_no_writes_nothing() {
     settle(&mut w);
     let work = app(&w).work().unwrap();
     assert_eq!((work.draft.waiting(), work.draft.base().get(cell(0, CAPS))), (1, Some(0x39)));
-    assert!(store.backups("qk75").is_empty());
+    assert_eq!(store.backups("qk75").len(), 1, "only the original");
 }
 
 #[test]
