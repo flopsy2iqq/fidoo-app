@@ -46,12 +46,13 @@ The interface is grey, with one white key in it. White marks what is chosen or m
 | USB id | `28E9:3008` | `36B0:3035` | `36B0:30CC` |
 | Matrix | 5 × 14 | 6 × 16 | 6 × 16 |
 | Effects, with "off" | 39 | 46 | 46 |
-| Brightness limit | 255 | 160 | 200 |
 | Second light | underglow, 15 modes with "off" | indicator of three lights, 6 modes with "off" | none |
 
 The settings interface has HID usage page `FF60`, usage `61`, and 32-byte reports.
 
-The QK61 V2 exists with at least two firmware generations that share one USB id. Their vendor keycodes are numbered differently. The app recognises the generation by the keys of the Fn layers that are still where the factory has put them. If there are none, the user picks it. The older one is the default because in it the number of "secondary sleep" is a memory reset.
+The brightness of the keys goes from 0 to 255 on all of them. The firmware brings it down to its own limit, 200 on the QK61 V2. CIDOO's files for VIA stop at 160 or 200 and so never reach full brightness. The indicator of the QK61 V2 takes its brightness as it is, up to 200.
+
+The QK61 V2 exists with at least two firmware generations that share one USB id. Their vendor keycodes are numbered differently. The version in the USB descriptor tells which one it is: 0.0.2 belongs to the older one, 0.0.6 to the newer. For the versions between them the app looks for keys of the Fn layers that are still where the factory has put them. If there are none, the user picks it. The older one is the default because in it the number of "secondary sleep" is a memory reset.
 
 ## The 2.4 GHz dongle
 

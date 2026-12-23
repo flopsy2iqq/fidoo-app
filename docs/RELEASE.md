@@ -1,6 +1,4 @@
-**Новое в 0.1.2.** Перед прошивкой программа говорит и о запасном пути: если клавиатура не запустится, загрузчик откроет кнопка сброса на плате. Окно для Linux проверяется при каждой сборке.
-
-**Новое в 0.1.1.** Программа сама узнаёт по раскладке QK61 V2, заводская прошивка в ней 2024 или 2026 года. От этого зависит, что делают клавиши связи, сна и индикатора, раньше год нужно было выбирать самому.
+**Новое в 0.1.3.** Программа впервые прочитала настоящую QK61 V2, и вот что из этого вышло. Яркость клавиш доходит теперь до предела самой клавиатуры, а не до придуманного в файлах для VIA. На странице «Клавиатура» видна версия заводской прошивки, и программа заранее говорит, если вернуться можно будет только к более старой.
 
 Fidoo App настраивает клавиатуры CIDOO QK61 V1, QK61 V2 и QK75:
 
@@ -25,9 +23,7 @@ Fidoo App настраивает клавиатуры CIDOO QK61 V1, QK61 V2 и 
 
 ---
 
-**New in 0.1.2:** before flashing, the app also tells about the way out if the keyboard does not start: the reset button on the circuit board opens the loader. Every build now checks the window on Linux.
-
-**New in 0.1.1:** the app recognises by the keymap whether a QK61 V2 has the factory firmware of 2024 or of 2026. It decides what the connection, sleep and indicator keys do, and you had to pick the year yourself before.
+**New in 0.1.3:** the app has read a real QK61 V2 for the first time. The brightness of the keys now goes up to the limit of the keyboard itself and not to the one invented in the files for VIA. The Keyboard page shows the version of the factory firmware, and the app tells beforehand if only an older one is left to go back to.
 
 Fidoo App sets up the CIDOO QK61 V1, QK61 V2 and QK75: lighting with live miniatures, drawings key by key, a keymap editor with a draft and undo, macros, and automatic copies before every write.
 

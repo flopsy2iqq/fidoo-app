@@ -4,7 +4,7 @@ use super::theme::*;
 use crate::app::{App, Link, Work, open_outside};
 use crate::board::{Board, Model, Vendor};
 use crate::draft::Snapshot;
-use crate::firmware::{Image, own_date};
+use crate::firmware::{FACTORY_VERSION, Image, dotted, own_date};
 use crate::i18n::{is_russian, tr};
 use crate::store::{self, Flashing};
 use crate::worker::Order;
@@ -115,10 +115,19 @@ impl App {
         });
         muted(ui, format!("{} {}", tr("Прочитана", "Read on"), short(&work.draft.base().date)));
         let base = work.draft.base();
-        if work.board.vendor_keys.len() < 2 || base.fidoo.is_some() {
+        if base.fidoo.is_some() {
+            return;
+        }
+        if let Some(v) = base.version {
+            muted(ui, format!("{} {}", tr("Заводская прошивка", "Factory firmware"), dotted(v)));
+        }
+        if work.board.vendor_keys.len() < 2 {
             return;
         }
         if let Some(newest) = base.is_newest(&work.board) {
+            if base.version.is_some() {
+                return;
+            }
             muted(ui, if newest {
                 tr("Заводская прошивка 2026 года, это видно по раскладке", "Factory firmware from 2026, as the keymap shows")
             } else {
@@ -273,6 +282,14 @@ impl App {
                 "Сборка пробная: на модели клавиатуры она проверена, на настоящей её ещё не запускали. Если что-то пойдёт не так, заводская прошивка ставится так же: загрузчик клавиатуры остаётся на месте. В худшем случае его придётся открыть кнопкой сброса на плате, под корпусом.",
                 "This is a trial build: it has been tested on a model of the keyboard, but not on a real one yet. If something goes wrong, the factory firmware goes in the same way, because the keyboard's loader stays in place. At worst, you have to take the case off and open the loader with the reset button on the circuit board.",
             ));
+            if let Some(v) = work.draft.base().version.filter(|v| *v > FACTORY_VERSION) {
+                let (now, old) = (dotted(v), dotted(FACTORY_VERSION));
+                ui.label(if is_russian() {
+                    format!("Сейчас в клавиатуре заводская прошивка {now}, а CIDOO выложила только {old}. Вернуться после Fidoo можно будет лишь к ней.")
+                } else {
+                    format!("The keyboard has the factory firmware {now} now, but CIDOO has published only {old}. After Fidoo, that older one is all you can go back to.")
+                });
+            }
         }
         match Image::own() {
             Some(image) => self.flash(ui, work, Kind::Fidoo, image),
@@ -294,8 +311,8 @@ impl App {
             return;
         }
         ui.label(tr(
-            "Fidoo скачает прошивку с сайта CIDOO, сверит контрольную сумму и покажет, как её поставить. Это файл V0102 от 7 ноября 2024 года, другого для QK61 V2 CIDOO не выложила. Если в клавиатуре стояла прошивка новее, вернётся всё равно эта.",
-            "Fidoo downloads the firmware from CIDOO, checks its checksum and shows how to install it. This is V0102 of 7 November 2024, the only one CIDOO published for the QK61 V2. If your keyboard came with a newer one, this is still what you go back to.",
+            "Fidoo скачает прошивку с сайта CIDOO, сверит контрольную сумму и покажет, как её поставить. Это версия 0.0.2 от 7 ноября 2024 года, другой для QK61 V2 CIDOO не выложила. Если в клавиатуре стояла прошивка новее, вернётся всё равно эта.",
+            "Fidoo downloads the firmware from CIDOO, checks its checksum and shows how to install it. This is version 0.0.2 of 7 November 2024, the only one CIDOO published for the QK61 V2. If your keyboard came with a newer one, this is still what you go back to.",
         ));
         self.flash(ui, work, Kind::Factory, Image::factory());
     }

@@ -25,6 +25,8 @@ The loader that shows this drive is not part of the firmware and stays as it is,
 
 Esc works as long as the firmware runs, because the firmware looks at it and starts the loader. If the keyboard is dead after flashing, the reset button on the back of the circuit board opens the loader. The description of the open port names this button; for it the case has to come off.
 
+The factory's file is version 0.0.2 of its firmware, V0102 in its own words. Keyboards are sold with newer ones, 0.0.6 has been seen, but CIDOO has not published them. So the way back may lead to an older firmware than the one the keyboard came with.
+
 ## How it is checked
 
 There is no keyboard in the loop, so everything else is:

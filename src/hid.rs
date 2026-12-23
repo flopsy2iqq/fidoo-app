@@ -14,7 +14,12 @@ pub enum Found {
     Nothing,
     /// Only the 2.4 GHz receiver. Settings pass through it if the keyboard has the Fidoo firmware.
     Dongle { path: Option<CString> },
-    Cable { model: Model, path: CString },
+    Cable {
+        model: Model,
+        path: CString,
+        /// Of the firmware, from the USB descriptor.
+        version: u16,
+    },
 }
 
 pub struct Finder {
@@ -45,7 +50,7 @@ impl Finder {
             } else if via
                 && let Some(model) = Board::by_usb_id(id.0, id.1)
             {
-                return Ok(Found::Cable { model, path: d.path().to_owned() });
+                return Ok(Found::Cable { model, path: d.path().to_owned(), version: d.release_number() });
             }
         }
         Ok(found)

@@ -31,7 +31,6 @@ pub struct Board {
     /// Matrix position of the key drawn as a round knob.
     pub knob: Option<(u8, u8)>,
     pub effects: &'static [Fx],
-    pub max_brightness: u8,
     pub lamp: Option<Lamp>,
     /// Vendor keycodes, one list per known firmware generation, newest last.
     pub vendor_keys: &'static [&'static [Vendor]],
@@ -490,7 +489,6 @@ impl Board {
                 keys: qk61_v1(),
                 knob: None,
                 effects: FX_V1,
-                max_brightness: 255,
                 lamp: Some(Lamp { effects: LAMP_V1, max_brightness: 255, max_speed: 255 }),
                 vendor_keys: &[VENDOR_V1],
                 fidoo: None,
@@ -506,8 +504,7 @@ impl Board {
                 keys: qk61_v2(),
                 knob: None,
                 effects: FX_36B0,
-                max_brightness: 160,
-                lamp: Some(Lamp { effects: LAMP_V2, max_brightness: 160, max_speed: 4 }),
+                lamp: Some(Lamp { effects: LAMP_V2, max_brightness: 200, max_speed: 4 }),
                 vendor_keys: &[VENDOR_V2_2024, VENDOR_V2_2026],
                 fidoo: Some(1),
             },
@@ -522,7 +519,6 @@ impl Board {
                 keys: qk75(),
                 knob: Some((0, 15)),
                 effects: FX_36B0,
-                max_brightness: 200,
                 lamp: None,
                 vendor_keys: &[VENDOR_QK75],
                 fidoo: Some(2),

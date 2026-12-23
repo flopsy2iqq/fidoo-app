@@ -35,6 +35,9 @@ pub struct Snapshot {
     /// `Board::id`
     pub keyboard: String,
     pub protocol: u16,
+    /// The version of the firmware as the USB descriptor has it. Behind the dongle nobody tells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u16>,
     /// Local time, "2026-01-31 18:05:09".
     pub date: String,
     pub layers: Vec<Vec<u16>>,
@@ -81,14 +84,19 @@ impl Snapshot {
         }
     }
 
-    /// Two generations of the factory's firmware for the QK61 V2 number some of their keys differently. The keys
-    /// that are still where the factory has put them tell which one this is: true for the newer. Without such keys
-    /// there is nothing to go by.
+    /// Two generations of the factory's firmware for the QK61 V2 number some of their keys differently, this is true
+    /// for the newer. 0.0.2 is known to be of the older one and 0.0.6 of the newer. For other versions those keys
+    /// tell it that are still where the factory has put them, and without such keys there is nothing to go by.
     pub fn is_newest(&self, board: &Board) -> Option<bool> {
         const FN: [usize; 2] = [2, 3];
         const SIGNS: [(usize, Vendor); 3] =
             [(5 * 16 + 5, Vendor::LightToggle), (4 * 16 + 2, Vendor::LampNext), (4 * 16 + 3, Vendor::LampHueUp)];
         let ([old, new], Model::Qk61V2) = (board.vendor_keys, board.model) else { return None };
+        match self.version {
+            Some(..=2) => return Some(false),
+            Some(6..) => return Some(true),
+            _ => {}
+        }
         let codec = Codec { version: self.protocol };
         let vote = |(layer, (cell, key)): (usize, (usize, Vendor))| {
             let code = self.layers.get(layer).and_then(|l| l.get(cell)).copied().unwrap_or(0);
@@ -337,6 +345,7 @@ mod tests {
         Snapshot {
             keyboard: board.id.into(),
             protocol: 12,
+            version: None,
             date: String::new(),
             layers: crate::keycodes::default_layers(&board),
             knobs: vec![[0xAA, 0xA9]; 4],
@@ -411,7 +420,12 @@ mod tests {
         }
         assert_eq!(s.is_newest(&board), Some(true));
         s.layers[2..].iter_mut().for_each(|l| l.fill(TRANSPARENT));
-        assert_eq!(s.is_newest(&board), None);
+        assert_eq!([None, Some(2), Some(4), Some(6)].map(|version| Snapshot { version, ..s.clone() }.is_newest(&board)), [
+            None,
+            Some(false),
+            None,
+            Some(true)
+        ]);
     }
 
     #[test]

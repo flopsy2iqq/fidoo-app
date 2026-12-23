@@ -140,8 +140,11 @@ fn watch(store: Store, orders: &Receiver<Order>, tell: &dyn Fn(Event) -> bool) {
                 // The keyboard may wake up at any time, so this door is tried again and again.
                 path.as_ref().and_then(|p| finder.open(p).ok()).and_then(|link| Session::by_radio(Via::new(Box::new(link)), &store))
             }
-            Found::Cable { model, path } if news => match finder.open(path) {
-                Ok(link) => Some(Session::new(Via::new(Box::new(link)), Board::new(*model), store.clone())),
+            Found::Cable { model, path, version } if news => match finder.open(path) {
+                Ok(link) => {
+                    let s = Session::new(Via::new(Box::new(link)), Board::new(*model), store.clone());
+                    Some(Session { version: Some(*version), ..s })
+                }
                 Err(e) => {
                     event = Some(Event::Trouble(Trouble::NoAccess(e.to_string())));
                     None
@@ -175,6 +178,8 @@ struct Session {
     store: Store,
     /// The link goes through the dongle, so silence means sleep and not a pulled cable.
     radio: bool,
+    /// Only the cable tells it.
+    version: Option<u16>,
     fidoo: Option<Fidoo>,
     /// Lights of the keys and of the indicator as the keyboard has them, to send only what changes.
     lights: [Option<Light>; 2],
@@ -270,7 +275,7 @@ type Outcome<T> = std::result::Result<T, Trouble>;
 
 impl Session {
     fn new(via: Via, board: Board, store: Store) -> Session {
-        Session { via, board, store, radio: false, fidoo: None, lights: [None; 2], pictures: Default::default() }
+        Session { via, board, store, radio: false, version: None, fidoo: None, lights: [None; 2], pictures: Default::default() }
     }
 
     /// Asks behind the dongle. Only the Fidoo firmware answers there, and only while the keyboard is awake.
@@ -330,6 +335,7 @@ impl Session {
         Ok(Snapshot {
             keyboard: self.board.id.into(),
             protocol,
+            version: self.version,
             date: now(),
             layers: self.via.read_keymap(layers as usize, self.board.cells())?,
             knobs,
@@ -625,13 +631,14 @@ mod tests {
     #[ignore]
     fn the_real_keyboard_reads_the_same_twice() {
         let mut finder = Finder::new().unwrap();
-        let Found::Cable { model, path } = finder.look().unwrap() else { panic!("no keyboard on the cable") };
+        let Found::Cable { model, path, version } = finder.look().unwrap() else { panic!("no keyboard on the cable") };
         let via = Via::new(Box::new(finder.open(&path).unwrap()));
         let store = std::env::var_os("FIDOO_COPY").map_or_else(|| temporary("real"), |d| Store::at(d.into()));
-        let mut s = Session::new(via, Board::new(model), store);
+        let mut s = Session { version: Some(version), ..Session::new(via, Board::new(model), store) };
         let start = std::time::Instant::now();
         let first = s.read().unwrap();
         println!("{} read in {:?}", s.board.name, start.elapsed());
+        println!("firmware {}", crate::firmware::dotted(version));
         println!("protocol {}, {} layers, macros {} x {} bytes", first.protocol, first.layers.len(), first.macro_count, first.macros.len());
         println!("backlight {:?}, strip {:?}", first.light, first.lamp);
         let second = s.read().unwrap();

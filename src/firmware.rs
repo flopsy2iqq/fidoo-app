@@ -14,6 +14,14 @@ const OWN_SHA: Option<&str> = option_env!("FIDOO_FIRMWARE_SHA");
 /// Year after 2000, month and day of the Fidoo firmware that belongs to this version of the app.
 const OWN_DATE: &str = env!("FIDOO_FIRMWARE_DATE");
 
+/// The version of the only firmware that the factory has published for the QK61 V2, called V0102.
+pub const FACTORY_VERSION: u16 = 0x0002;
+
+/// The way QMK writes a version from the USB descriptor.
+pub fn dotted(version: u16) -> String {
+    format!("{:x}.{:x}.{:x}", version >> 8, version >> 4 & 15, version & 15)
+}
+
 /// A file with firmware, known by its checksum.
 pub struct Image {
     url: String,

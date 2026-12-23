@@ -516,7 +516,8 @@ impl App {
         let mut text = None;
         if let (true, Ok(mut copy)) = (store::is_fresh(&f.since), store::read::<Snapshot>(&f.copy)) {
             let now = work.draft.base();
-            let flashed = copy.fidoo.is_some() != now.fidoo.is_some();
+            let other = matches!((copy.version, now.version), (Some(a), Some(b)) if a != b);
+            let flashed = other || copy.fidoo.is_some() != now.fidoo.is_some();
             let same = (&copy.layers, &copy.knobs, &copy.macros) == (&now.layers, &now.knobs, &now.macros);
             if !copy.fits(&work.board) || same && !flashed {
                 // Another keyboard, or nothing has happened to this one yet.
@@ -1137,6 +1138,7 @@ mod tests {
         let base = |pictures: Vec<Vec<u8>>| Snapshot {
             keyboard: board.id.into(),
             protocol: 12,
+            version: None,
             date: String::new(),
             layers: crate::keycodes::default_layers(&board),
             knobs: vec![],

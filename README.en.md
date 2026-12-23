@@ -58,7 +58,7 @@ The factory firmware has its limits, so the QK61 V2 has one of ours:
 | Battery level on the computer | no | in percent |
 | Sleep time | fixed | from a minute to never |
 
-**It is still a trial build.** It passes all checks on a simulated keyboard, but nobody has run it on a real one yet. It leaves the keyboard's loader alone, so the factory firmware goes back in the same way. If the keyboard should not start at all, the reset button on the back of the circuit board opens the loader, but the case has to come off for that. Going back always leads to V0102 of 7 November 2024, because CIDOO has published no other for the QK61 V2.
+**It is still a trial build.** It passes all checks on a simulated keyboard, but nobody has run it on a real one yet. It leaves the keyboard's loader alone, so the factory firmware goes back in the same way. If the keyboard should not start at all, the reset button on the back of the circuit board opens the loader, but the case has to come off for that. Going back always leads to version 0.0.2 of 7 November 2024: CIDOO has published no other for the QK61 V2, although there are keyboards with 0.0.6. The Keyboard page shows which one you have.
 
 Install it from the Keyboard page. Flashing may erase the keymap, so the app first saves a copy of it and only then shows the steps. When the keyboard is back, the app offers to restore everything.
 
@@ -89,7 +89,7 @@ Copies and drafts are in `%APPDATA%\fidoo-app` on Windows and `~/.local/share/fi
 
 ## What has been tested
 
-The models, keycodes and modes come from CIDOO's official VIA files. Reading, writing, copies and bringing the keymap back after flashing are checked automatically against a keyboard made of memory. Every build opens the Linux window on a virtual screen and compares it with a picture from this file. The app and the firmware have not been tested on real keyboards yet: if something behaves oddly, tell us in [Issues](https://github.com/flopsy2iqq/fidoo-app/issues).
+The models, keycodes and modes come from CIDOO's official VIA files. Reading, writing, copies and bringing the keymap back after flashing are checked automatically against a keyboard made of memory. Every build opens the Linux window on a virtual screen and compares it with a picture from this file. Reading over the cable works with a real QK61 V2 with the factory firmware 0.0.6. Writing and flashing have not been tested on real keyboards yet: if something behaves oddly, tell us in [Issues](https://github.com/flopsy2iqq/fidoo-app/issues).
 
 ## Build it yourself
 

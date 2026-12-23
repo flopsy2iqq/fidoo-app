@@ -61,6 +61,9 @@ const SIDE: f32 = 280.0;
 /// A moment at which every factory effect has something to show. Resting miniatures are frozen here.
 const STILL: f32 = 5.3;
 const DARK: [Rgb; LAMPS] = [[0; 3]; LAMPS];
+/// The keys at full brightness. Every firmware brings this down to its own limit, so there is nothing to protect.
+/// CIDOO's files for VIA stop at 160 or 200, and with them VIA never gets that bright.
+const FULL: u8 = 255;
 const OWN: [Rgb; LAMPS] = [[255, 0, 60], [255, 120, 0], [0, 110, 255]];
 
 /// Ready colours: hue and saturation as the keyboard stores them.
@@ -156,7 +159,7 @@ impl App {
             }
         };
         fresh.iter().for_each(|k| act.press(work, *k));
-        let value = seen(light.brightness, work.board.max_brightness);
+        let value = seen(light.brightness, FULL);
         act.play(work, &facts, light, value, seconds, page.passed, typist);
         let mut colours = act.colours.clone();
         // One light melts into the next.
@@ -633,18 +636,17 @@ impl App {
         } else {
             let before = self.light.keys(work);
             let mut light = before;
-            let max = work.board.max_brightness;
             match Source::of(light.effect) {
-                Source::Factory(n) => sliders(ui, &mut light, max, 255, work.board.effect(n).uses_colour()),
+                Source::Factory(n) => sliders(ui, &mut light, FULL, 255, work.board.effect(n).uses_colour()),
                 Source::Mode(n) => {
-                    sliders(ui, &mut light, max, 255, MODES[n as usize].colour.is_some());
+                    sliders(ui, &mut light, FULL, 255, MODES[n as usize].colour.is_some());
                     if MODES[n as usize].id == "ticker" {
                         self.text_field(ui, work);
                     }
                 }
                 Source::Drawing(n) => {
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    slider(ui, tr("Яркость", "Brightness"), &mut light.brightness, max);
+                    slider(ui, tr("Яркость", "Brightness"), &mut light.brightness, FULL);
                     ui.add_space(8.0);
                     slider(ui, tr("Скорость", "Speed"), &mut light.speed, 255);
                     ui.add_space(12.0);
