@@ -1,4 +1,8 @@
 fn main() {
+    // The light engine is shared with the firmware, so it is written in C.
+    println!("cargo:rerun-if-changed=light");
+    let parts = ["kit", "text", "nature", "space", "motion", "scenes", "games", "typing", "lamp", "light"];
+    cc::Build::new().files(parts.map(|n| format!("light/{n}.c"))).std("c11").compile("light");
     println!("cargo:rerun-if-changed=assets/icon.ico");
     #[cfg(windows)]
     {

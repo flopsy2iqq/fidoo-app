@@ -5,6 +5,7 @@ mod board;
 mod demo;
 mod draft;
 mod effects;
+mod engine;
 mod factory;
 mod hid;
 mod i18n;

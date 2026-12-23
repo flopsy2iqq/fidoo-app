@@ -1,0 +1,192 @@
+use super::*;
+use crate::board::Model;
+use std::collections::HashSet;
+
+const HEADER: &str = include_str!("../../light/light.h");
+
+/// The names inside `#define list(M) M(a) M(b)...`.
+fn listed(list: &str) -> Vec<&'static str> {
+    let start = HEADER.find(&format!("#define {list}(M)")).expect("the list is in the header");
+    let body = HEADER[start..].split("\n\n").next().unwrap();
+    body.split(" M(").skip(1).map(|part| part.split(')').next().unwrap()).collect()
+}
+
+fn facts() -> Facts {
+    Facts::new(64, "Fidoo ♥ Привет")
+}
+
+fn lit(colours: &[Rgb]) -> bool {
+    colours.iter().flatten().any(|v| *v > 60)
+}
+
+#[test]
+fn the_lists_match_the_header() {
+    assert_eq!(listed("LIGHT_MODES"), MODES.each_ref().map(|m| m.id));
+    assert_eq!(listed("LIGHT_LAMP_MODES"), LAMP_MODES.each_ref().map(|m| m.id));
+    assert_eq!(listed("LIGHT_MOTIONS"), MOTIONS.map(|m| m.0));
+    assert!(HEADER.contains(&format!("#define LIGHT_GLYPHS {} ", GLYPHS.chars().count())));
+    assert!(HEADER.contains(&format!("#define LIGHT_KEYS {KEYS} ")));
+    assert!(HEADER.contains(&format!("#define LIGHT_TEXT {TEXT}\n")));
+}
+
+#[test]
+fn no_two_modes_share_a_name() {
+    for model in Board::all() {
+        let board = Board::new(model);
+        for russian in [true, false] {
+            let own = MODES.iter().map(|m| if russian { m.ru } else { m.en });
+            let factory = board.effects.iter().map(|f| f.names()).map(|(ru, en)| if russian { ru } else { en });
+            let mut seen = HashSet::new();
+            for name in own.chain(factory) {
+                assert!(seen.insert(name), "{name} is there twice");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_key_has_its_place_on_the_grid() {
+    for model in Board::all() {
+        let board = Board::new(model);
+        let grid = Grid::new(&board);
+        assert!(grid.spots.len() <= KEYS && grid.cols <= 16 && grid.rows <= 6);
+        let mut taken = HashSet::new();
+        for s in &grid.spots {
+            assert!(s.from <= s.to && s.to < grid.cols && s.row < grid.rows && s.x <= 224 && s.y <= 64, "{s:?}");
+            for c in s.from..=s.to {
+                assert!(taken.insert((s.row, c)), "two keys of {} at row {} column {c}", board.name, s.row);
+            }
+        }
+    }
+}
+
+#[test]
+fn every_mode_lights_up_and_never_stops() {
+    for model in Board::all() {
+        let grid = Grid::new(&Board::new(model));
+        for (n, mode) in (0..).zip(&MODES) {
+            let mut player = Player::new(n, 12345 + n as u32);
+            let (mut bright, mut frames) = (0, HashSet::new());
+            for step in 0..4000u32 {
+                // Steps of every size, some of them as after a long sleep.
+                let passed = if step % 700 == 699 { 60000 } else { (step * 7 % 41) as u16 };
+                if step % 13 == 0 {
+                    player.type_something(&grid);
+                }
+                if step % 97 == 0 {
+                    player.press(&grid, (step % grid.spots.len() as u32) as u8);
+                }
+                let colours = player.frame(&grid, &facts(), mode.look(), passed, None);
+                bright += lit(&colours) as u32;
+                frames.insert(colours);
+            }
+            assert!(bright > 1000, "{} is dark: {bright}", mode.id);
+            assert!(frames.len() > 20, "{} stands still: {}", mode.id, frames.len());
+        }
+    }
+}
+
+#[test]
+fn every_mode_of_the_indicator_lights_up() {
+    for (n, mode) in (0..).zip(&LAMP_MODES) {
+        let mut player = LampPlayer::new(n, 99);
+        let mut bright = 0;
+        for step in 0..3000u32 {
+            if step % 11 == 0 {
+                player.press();
+            }
+            let passed = if step % 900 == 899 { 50000 } else { 16 };
+            bright += lit(&player.frame(&facts(), mode.look(), passed, None, None)) as u32;
+        }
+        assert!(bright > 300, "{} is dark: {bright}", mode.id);
+    }
+}
+
+#[test]
+fn a_picture_lies_over_the_mode() {
+    let grid = Grid::new(&Board::new(Model::Qk61V2));
+    let look = Look { hue: 0, sat: 255, val: 255, speed: 112 };
+    let mut picture = Picture::default();
+    picture.set(3, Some([10, 200, 30]));
+    picture.set(4, Some([0, 0, 0]));
+    picture.set(5, Some([1, 2, 3]));
+    picture.set(5, None);
+    let plasma = MODES.iter().position(|m| m.id == "plasma").unwrap() as u8;
+    let below = Player::new(plasma, 1).frame(&grid, &facts(), look, 40, None);
+    let both = Player::new(plasma, 1).frame(&grid, &facts(), look, 40, Some(&picture));
+    let alone = Player::new(NONE, 1).frame(&grid, &facts(), look, 40, Some(&picture));
+    assert_eq!((both[3], both[4], both[5]), ([10, 200, 30], [0; 3], below[5]));
+    assert_eq!((alone[3], alone[4], alone[5]), ([10, 200, 30], [0; 3], [0; 3]));
+    for motion in 0..MOTIONS.len() as u8 {
+        picture.motion = motion;
+        let mut player = Player::new(NONE, 1);
+        let mut seen = false;
+        for _ in 0..600 {
+            player.press(&grid, 3);
+            seen |= lit(&player.frame(&grid, &facts(), look, 16, Some(&picture)));
+        }
+        assert!(seen, "{} is dark", MOTIONS[motion as usize].0);
+    }
+}
+
+#[test]
+fn text_becomes_glyphs() {
+    assert_eq!(glyphs("aя€ 9"), [1, GLYPHS.chars().position(|c| c == 'Я').unwrap() as u8, 0, 36]);
+    assert_eq!(glyphs(&"ж".repeat(50)).len(), TEXT);
+}
+
+/// Pictures of all modes for the eye: a row for every mode, one frame every 1.1 seconds.
+/// `FIDOO_SHEETS=<folder> cargo test sheets -- --ignored`
+#[test]
+#[ignore = "draws pictures for a human"]
+fn sheets() {
+    let folder = std::path::PathBuf::from(std::env::var("FIDOO_SHEETS").expect("FIDOO_SHEETS names a folder"));
+    let board = Board::new(Model::Qk61V2);
+    let grid = Grid::new(&board);
+    const UNIT: u32 = 14;
+    const FRAMES: u32 = 7;
+    let (width, height) = (15 * UNIT + 12, 5 * UNIT + 12);
+    for (page, modes) in MODES.chunks(8).enumerate() {
+        let mut sheet = image::RgbImage::new(width * FRAMES, height * 8);
+        for (line, mode) in (0..).zip(modes) {
+            let mut player = Player::new((page * 8) as u8 + line as u8, 7);
+            for n in 0..FRAMES * 66 {
+                if mode.group == FxGroup::Typing && n % 20 == 0 {
+                    player.type_something(&grid);
+                }
+                let colours = player.frame(&grid, &facts(), mode.look(), 17, None);
+                if n % 66 != 65 {
+                    continue;
+                }
+                for (k, c) in board.keys.iter().zip(colours) {
+                    // Screens show dark colours darker than lights do.
+                    let c = c.map(|v| ((v as f32 / 255.0).powf(0.6) * 255.0) as u8);
+                    let (left, top) = ((k.x * UNIT as f32) as u32, (k.y * UNIT as f32) as u32);
+                    for y in top + 1..top + UNIT - 1 {
+                        for x in left + 1..left + (k.w * UNIT as f32) as u32 - 1 {
+                            sheet.put_pixel(n / 66 * width + x, line * height + y, image::Rgb(c));
+                        }
+                    }
+                }
+            }
+        }
+        sheet.save(folder.join(format!("modes-{page}.png"))).unwrap();
+    }
+    // The indicator: a row for every mode, a column of three lights every 150 milliseconds.
+    let mut sheet = image::RgbImage::new(80 * 12, LAMP_MODES.len() as u32 * 40);
+    for (line, mode) in (0..).zip(&LAMP_MODES) {
+        let mut player = LampPlayer::new(line as u8, 7);
+        for n in 0..80 * 9 {
+            if n % 20 == 0 {
+                player.press();
+            }
+            let colours = player.frame(&facts(), mode.look(), 17, None, None);
+            for (lamp, c) in (0..).zip(colours) {
+                for (x, y) in (0..10).flat_map(|x| (0..10).map(move |y| (x, y))) {
+                    sheet.put_pixel(n / 9 * 12 + x, line * 40 + lamp * 11 + y, image::Rgb(c));
+                }
+            }
+        }
+    }
+    sheet.save(folder.join("lamps.png")).unwrap();
+}
