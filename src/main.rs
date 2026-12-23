@@ -38,6 +38,8 @@ fn main() -> eframe::Result {
         },
         select: after("--select").and_then(|n| n.parse().ok()),
         ask: args.iter().any(|a| a == "--ask"),
+        // By frame 110 every movement at the start is over.
+        frame: after("--frame").and_then(|n| n.parse().ok()).unwrap_or(110),
     });
     let store = if demo.is_some() { app::demo_store() } else { Store::open() };
     let asked = after("--lang").map(|l| l == "ru").or(store.settings().russian);
@@ -51,6 +53,7 @@ fn main() -> eframe::Result {
         .with_title("Fidoo App")
         .with_app_id("fidoo-app")
         .with_icon(icon)
+        .with_decorations(false)
         .with_inner_size(if args.iter().any(|a| a == "--small") { SMALLEST } else { [1160.0, 820.0] })
         .with_min_inner_size(SMALLEST);
     let options = eframe::NativeOptions { viewport: window, ..Default::default() };

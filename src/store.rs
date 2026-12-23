@@ -13,6 +13,8 @@ pub struct Settings {
     pub keyboard: Option<String>,
     /// The QK61 V2 has the 2026 firmware with another set of vendor keys.
     pub new_firmware: bool,
+    /// Nothing moves on the screen.
+    pub calm: bool,
 }
 
 #[derive(Clone)]

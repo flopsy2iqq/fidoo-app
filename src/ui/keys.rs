@@ -1,12 +1,12 @@
 //! Keymap editor. Every change lands in the draft; the keyboard is written only from the bar below.
 
-use super::keyboard::{self, Look};
+use super::keyboard::{self, Hand, Look, Scene};
 use super::theme::*;
 use crate::app::{App, Work};
 use crate::draft::{Place, Spot};
 use crate::i18n::tr;
 use crate::keycodes::{self as kc, Action, Codec, Group, Names, TYPING_ROWS, layer_name};
-use eframe::egui::{self, Rect, RichText, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Id, Rect, RichText, Sense, Ui, pos2, vec2};
 
 pub struct KeysPage {
     layer: u8,
@@ -101,8 +101,9 @@ impl App {
         let layers = work.draft.base().layers.len();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 22.0;
+            let row = Tabs::new(ui, "layers", 14.0);
             for l in 0..layers {
-                let r = tab(ui, &layer_name(l, layers), self.keys.layer as usize == l, 14.0);
+                let r = row.tab(ui, &layer_name(l, layers), self.keys.layer as usize == l);
                 if work.draft.layer_changes(l) > 0 {
                     let mark = Rect::from_center_size(r.rect.right_top() + vec2(5.0, 9.0), square(5.0));
                     ui.painter().rect_filled(mark, 1, TEXT);
@@ -117,7 +118,6 @@ impl App {
                 }
             });
         });
-        ui.add_space(2.0);
     }
 
     pub fn key_editor(&mut self, ui: &mut Ui, work: &mut Work, width: f32) {
@@ -130,7 +130,9 @@ impl App {
             work.board.keys.iter().map(|k| Place { layer, spot: cell(k) }).collect()
         };
         let turned = matches!(selected, Some(Spot::KnobLeft | Spot::KnobRight));
-        let touched = keyboard::show(ui, &work.board, width, true, None, |i| {
+        let held = self.held(work);
+        let scene = Scene { hand: Hand::Moves, held: &held, wave: self.wave(ui.ctx()), strip: None };
+        let touched = keyboard::show(ui, &work.board, width, scene, |i| {
             let p = places[i];
             let code = work.draft.code(p);
             let through = code == kc::TRANSPARENT;
@@ -199,13 +201,14 @@ impl App {
         if let Some(press) = work.knob_press().filter(|p| turns && (turning || *p == at.spot)) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 20.0;
+                let row = Tabs::new(ui, "knob", 13.5);
                 let parts = [
                     (Spot::KnobLeft, tr("Влево", "Left")),
                     (press, tr("Нажатие", "Press")),
                     (Spot::KnobRight, tr("Вправо", "Right")),
                 ];
                 for (spot, name) in parts {
-                    if tab(ui, name, at.spot == spot, 13.5).clicked() {
+                    if row.tab(ui, name, at.spot == spot).clicked() {
                         self.keys.spot = Some(spot);
                     }
                 }
@@ -214,7 +217,7 @@ impl App {
         ui.horizontal_top(|ui| {
             let legend = names.legend(code);
             let (rect, _) = ui.allocate_exact_size(vec2(66.0, 68.0), Sense::hover());
-            Cap { legend: &legend, tone: Tone::White, hovered: false, down: false }.paint(ui.painter(), rect);
+            Cap { legend: &legend, mood: Mood::of(Tone::White) }.paint(ui.painter(), rect);
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
@@ -284,8 +287,9 @@ impl App {
         let mut chosen = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(15.0, 0.0);
+            let row = Tabs::new(ui, "actions", 13.5);
             for g in Group::ALL.into_iter().filter(|g| !names.is_empty(*g)) {
-                if tab(ui, g.name(), self.keys.group == g && self.keys.query.is_empty(), 13.5).clicked() {
+                if row.tab(ui, g.name(), self.keys.group == g && self.keys.query.is_empty()).clicked() {
                     self.keys.group = g;
                     self.keys.query.clear();
                 }
@@ -382,8 +386,9 @@ fn key_button(ui: &mut Ui, names: &Names, code: u16, size: egui::Vec2, enabled: 
     let (rect, r) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     let legend = names.legend(code);
     let tone = if enabled { Tone::Grey } else { Tone::Dim };
-    Cap { legend: &legend, tone, hovered: enabled && r.hovered(), down: r.is_pointer_button_down_on() }
-        .paint(ui.painter(), rect.shrink(1.5));
+    let id = Id::unique(("choice", code));
+    let mood = Mood::follow(ui.ctx(), id, tone, enabled && r.hovered(), r.is_pointer_button_down_on());
+    Cap { legend: &legend, mood }.paint(ui.painter(), rect.shrink(1.5));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, names.describe(code)));
     r.on_hover_text(names.describe(code)).clicked()
 }
@@ -433,8 +438,9 @@ fn tiles(ui: &mut Ui, names: &Names, codes: &[u16], enabled: bool) -> Option<u16
             let legend = names.legend(*code);
             let key = Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(62.0, 44.0));
             let tone = if enabled { Tone::Grey } else { Tone::Dim };
-            Cap { legend: &legend, tone, hovered, down: r.is_pointer_button_down_on() }.paint(ui.painter(), key);
-            let ink = if hovered { TEXT } else { MUTED };
+            let mood = Mood::follow(ui.ctx(), Id::unique(("choice", *code)), tone, hovered, r.is_pointer_button_down_on());
+            Cap { legend: &legend, mood }.paint(ui.painter(), key);
+            let ink = MUTED.lerp_to_gamma(TEXT, mood.hover);
             let mut job = egui::text::LayoutJob::simple(names.describe(*code), normal(12.5), ink, size.x - 76.0);
             job.wrap.max_rows = 2;
             let g = ui.painter().layout_job(job);

@@ -4,13 +4,14 @@ use crate::board::{Board, Model, Vendor};
 use crate::draft::{Draft, Edits, Light, Place, Snapshot, Spot};
 use crate::effects;
 use crate::i18n::{is_russian, plural, tr};
-use crate::keycodes::{Action, Codec, Legend, Names, layer_name};
+use crate::keycodes::{Action, Codec, Legend, Names, layer_name, typed};
 use crate::store::{Settings, Store};
+use crate::ui::motion::{self, ease, enter, follow, progress, switch};
 use crate::ui::theme::{self, *};
-use crate::ui::{device::DevicePage, keyboard, keys::KeysPage, light::LightPage, macros::MacroPage};
+use crate::ui::{device::DevicePage, keyboard, keys::KeysPage, keys::usb_code, light::LightPage, macros::MacroPage, window};
 use crate::via::channel;
 use crate::worker::{self, Event, Order, Trouble, Worker};
-use eframe::egui::{self, Color32, Frame, Label, Panel, RichText, Stroke, StrokeKind, Ui, vec2};
+use eframe::egui::{self, Color32, Frame, Id, Label, Margin, Panel, Rect, RichText, Stroke, StrokeKind, Ui, vec2};
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -61,6 +62,16 @@ impl Work {
         self.board.knob.map(|(r, c)| Spot::Cell(r as u16 * self.board.cols as u16 + c as u16))
     }
 
+    /// Keys of this board that type the given USB codes.
+    fn held(&self, down: &[u8]) -> Vec<usize> {
+        if down.is_empty() {
+            return vec![];
+        }
+        let base = &self.draft.base().layers[0];
+        let types = |i: &usize| typed(self.codec(), base[self.board.cell(&self.board.keys[*i])]);
+        (0..self.board.keys.len()).filter(|i| types(i).is_some_and(|code| down.contains(&code))).collect()
+    }
+
     /// Whether this firmware has the vendor key at all.
     pub fn has(&self, key: Vendor) -> bool {
         self.vendor.contains(&key)
@@ -89,8 +100,12 @@ impl Work {
 struct Toast {
     text: String,
     bad: bool,
+    since: Instant,
     until: Instant,
 }
+
+/// Height of the bar with unwritten edits.
+const EDITS: f32 = 60.0;
 
 /// Draws a page once and saves a picture of it. Used for the README and for checking the design.
 pub struct Shot {
@@ -99,6 +114,8 @@ pub struct Shot {
     /// Matrix cell to select. Also puts a few example edits into the draft.
     pub select: Option<u16>,
     pub ask: bool,
+    /// Which frame to save, to look at a movement halfway.
+    pub frame: u32,
 }
 
 pub struct App {
@@ -112,12 +129,22 @@ pub struct App {
     /// Undo was asked for while the draft was borrowed.
     pub undo: bool,
     page: Page,
+    page_before: Page,
+    /// Counts page changes, and the side the last one came from: -1 or 1.
+    turns: (f32, f32),
+    /// USB codes of the keys that are down right now.
+    down: Vec<u8>,
+    /// When a wave of light set off over the keyboard: it has just been connected or written.
+    wave: f64,
     demo: Option<Model>,
     worker: Worker,
     work: Option<Work>,
     trouble: Option<Trouble>,
     toast: Option<Toast>,
     asking: bool,
+    /// What the question was about. Kept while the dialog goes away.
+    asked: Vec<(Place, u16)>,
+    bar_text: String,
     writing: bool,
     /// Light channels to store permanently once the user stops moving sliders.
     save_light: [Option<Instant>; 2],
@@ -129,6 +156,7 @@ impl App {
     pub fn new(ctx: &egui::Context, store: Store, demo: Option<Model>, shot: Option<Shot>) -> Self {
         theme::install(ctx);
         let settings = store.settings();
+        motion::set_calm(settings.calm);
         let work = match demo {
             Some(_) => None,
             None => settings.keyboard.as_deref().and_then(|id| {
@@ -141,6 +169,10 @@ impl App {
             worker: start(ctx, demo, &store),
             kept_edits: work.as_ref().map(|w| w.draft.edits()).unwrap_or_default(),
             page: shot.as_ref().map_or(Page::Light, |s| s.page),
+            page_before: Page::About,
+            turns: (0.0, 1.0),
+            down: vec![],
+            wave: f64::NEG_INFINITY,
             shot: shot.map(|s| (s, 0)),
             link: Link::Nothing,
             light: Default::default(),
@@ -151,6 +183,8 @@ impl App {
             trouble: None,
             toast: None,
             asking: false,
+            asked: vec![],
+            bar_text: String::new(),
             writing: false,
             save_light: [None; 2],
             store,
@@ -161,7 +195,8 @@ impl App {
     }
 
     pub fn say(&mut self, text: &str, bad: bool) {
-        self.toast = Some(Toast { text: text.into(), bad, until: Instant::now() + Duration::from_secs(if bad { 7 } else { 4 }) });
+        let since = Instant::now();
+        self.toast = Some(Toast { text: text.into(), bad, since, until: since + Duration::from_secs(if bad { 7 } else { 4 }) });
     }
 
     pub fn order(&mut self, order: Order) {
@@ -187,13 +222,16 @@ impl App {
         self.save_light[(ch == channel::LAMP) as usize] = Some(Instant::now() + Duration::from_millis(1200));
     }
 
-    fn listen_to_worker(&mut self) {
+    fn listen_to_worker(&mut self, now: f64) {
         while let Ok(event) = self.worker.events.try_recv() {
             self.trouble = None;
             match event {
                 Event::Nothing => self.link = Link::Nothing,
                 Event::Dongle => self.link = Link::Dongle,
                 Event::Connected(s) => {
+                    if self.link != Link::Cable {
+                        self.wave = now;
+                    }
                     let light = (s.light, s.lamp);
                     self.connected(*s);
                     if let Some(w) = &mut self.work {
@@ -202,6 +240,7 @@ impl App {
                 }
                 Event::Written(s) => {
                     self.writing = false;
+                    self.wave = now;
                     self.connected(*s);
                     self.say(tr("Записано. Прежняя раскладка сохранена в копиях", "Written. The previous keymap is in the copies"), false);
                 }
@@ -283,7 +322,7 @@ impl App {
                 }
                 self.asking = shot.ask;
             }
-            if *frames == 45 {
+            if *frames == shot.frame {
                 let file = shot.file.clone();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
                     let [w, h] = image.resolution();
@@ -297,8 +336,9 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
+        window::handle(ui, ui.max_rect().expand2(vec2(24.0, 0.0)));
         ui.horizontal_centered(|ui| {
-            sign(ui, 28.0);
+            sign(ui, 28.0, self.pressed(ui.ctx()));
             ui.add_space(2.0);
             ui.label(RichText::new("Fidoo App").font(strong(16.0)));
             ui.add_space(30.0);
@@ -312,14 +352,26 @@ impl App {
             ];
             // Without a keyboard there is only the start screen and the last page.
             let skip = if self.work.is_some() { 0 } else { 4 };
+            let row = Tabs::new(ui, "pages", 14.5);
             for (page, name) in pages.into_iter().skip(skip) {
-                if tab(ui, name, self.page == page, 14.5).clicked() {
+                if row.tab(ui, name, self.page == page).clicked() {
                     let back = self.work.is_none() && self.page == page;
-                    self.page = if back { Page::Light } else { page };
+                    self.go(if back { Page::Light } else { page });
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.status(ui));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                window::buttons(ui);
+                ui.add_space(16.0);
+                self.status(ui);
+            });
         });
+    }
+
+    /// The key in the sign goes down together with the real ones. From 0 to 1.
+    pub fn pressed(&self, ctx: &egui::Context) -> f32 {
+        let down = !self.down.is_empty();
+        switch(ctx, Id::unique("sign"), down, if down { 0.05 } else { 0.18 })
     }
 
     fn status(&mut self, ui: &mut Ui) {
@@ -333,11 +385,10 @@ impl App {
         ui.label(RichText::new(text).color(MUTED));
         // A small lamp: lit on the cable, an outline over the dongle, dark without a keyboard.
         let (rect, _) = ui.allocate_exact_size(square(8.0), egui::Sense::hover());
-        match self.link {
-            Link::Cable => ui.painter().rect_filled(rect, 2, TEXT),
-            Link::Dongle => ui.painter().rect_stroke(rect, 2, Stroke::new(1.5, TEXT), StrokeKind::Inside),
-            Link::Nothing => ui.painter().rect_filled(rect, 2, LINE),
-        };
+        let lit = switch(ui.ctx(), Id::unique("lamp"), self.link == Link::Cable, 0.4);
+        let ring = switch(ui.ctx(), Id::unique("lamp-ring"), self.link == Link::Dongle, 0.4);
+        ui.painter().rect_filled(rect, 2, LINE.lerp_to_gamma(TEXT, lit).gamma_multiply(1.0 - ring));
+        ui.painter().rect_stroke(rect, 2, Stroke::new(1.5, TEXT.gamma_multiply(ring)), StrokeKind::Inside);
         if self.demo.is_some() && self.shot.is_none() {
             ui.add_space(10.0);
             if link(ui, tr("Выйти из примера", "Leave the example")).clicked() {
@@ -355,7 +406,7 @@ impl App {
     fn welcome(&mut self, ui: &mut Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() / 2.0 - 220.0).max(20.0));
-            sign(ui, 116.0);
+            sign(ui, 116.0, self.pressed(ui.ctx()).max(self.inviting(ui.ctx())));
             ui.add_space(22.0);
             if let Some(t) = self.trouble.clone() {
                 self.explain(ui, &t);
@@ -384,6 +435,22 @@ impl App {
                 }
             });
         });
+    }
+
+    /// While the app waits for a keyboard, the big key on the start screen presses itself now and then.
+    fn inviting(&self, ctx: &egui::Context) -> f32 {
+        const EVERY: f32 = 2.6;
+        if motion::is_calm() || self.trouble.is_some() {
+            return 0.0;
+        }
+        let t = (ctx.input(|i| i.time) % EVERY as f64) as f32;
+        ctx.request_repaint_after(Duration::from_secs_f32(if t < 0.5 { 0.0 } else { EVERY - t }));
+        match t {
+            0.0..0.08 => t / 0.08,
+            0.08..0.2 => 1.0,
+            0.2..0.5 => 1.0 - ease((t - 0.2) / 0.3),
+            _ => 0.0,
+        }
     }
 
     fn explain(&mut self, ui: &mut Ui, t: &Trouble) {
@@ -416,12 +483,15 @@ impl App {
         }
     }
 
-    fn edits_bar(&mut self, ui: &mut Ui, work: &mut Work) {
+    /// `leaving` means that there is nothing left to write and the bar is on its way out.
+    fn edits_bar(&mut self, ui: &mut Ui, work: &mut Work, leaving: bool) {
         let waiting = work.draft.waiting();
         let light = work.draft.light_edits();
         let wired = self.link == Link::Cable;
         ui.horizontal_centered(|ui| {
-            let text = if waiting == 0 {
+            let text = if leaving {
+                std::mem::take(&mut self.bar_text)
+            } else if waiting == 0 {
                 tr("Подсветка, выбранная без кабеля, ещё не в клавиатуре", "Lighting picked without the cable is not in the keyboard yet").into()
             } else if is_russian() {
                 let word = plural(waiting, "изменение", "изменения", "изменений");
@@ -429,7 +499,11 @@ impl App {
             } else {
                 format!("{waiting} unwritten {}, the keyboard is unchanged", if waiting == 1 { "edit" } else { "edits" })
             };
-            ui.label(RichText::new(text).font(strong(14.0)));
+            ui.label(RichText::new(&text).font(strong(14.0)));
+            self.bar_text = text;
+            if leaving {
+                return;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.writing {
                     ui.spinner();
@@ -446,6 +520,7 @@ impl App {
                         self.send_light(work, channel::LAMP, l);
                     }
                     self.asking = waiting > 0;
+                    self.asked = work.draft.key_edits();
                 }
                 if quiet(ui, tr("Сбросить", "Discard")).clicked() {
                     work.draft.discard();
@@ -462,11 +537,21 @@ impl App {
 
     /// Shows what is about to change and asks once more.
     fn ask(&mut self, ctx: &egui::Context, work: &Work) {
-        let keys = work.draft.key_edits();
+        let id = Id::unique("write");
+        let shown = switch(ctx, id.with("shown"), self.asking, if self.asking { 0.2 } else { 0.12 });
+        if shown == 0.0 && !self.asking {
+            return;
+        }
+        let keys = self.asked.clone();
         let names = work.names();
         let layers = work.draft.base().layers.len();
         let dialog = Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(10).inner_margin(24);
-        let answer = egui::Modal::new(egui::Id::unique("write")).frame(dialog).show(ctx, |ui| {
+        // It rises into its place and sinks back.
+        let lift = vec2(0.0, 18.0 * (1.0 - shown));
+        let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_CENTER, lift).fade_in(false);
+        let modal = egui::Modal::new(id).area(area).frame(dialog.multiply_with_opacity(shown));
+        let answer = modal.backdrop_color(Color32::from_black_alpha((130.0 * shown) as u8)).show(ctx, |ui| {
+            ui.multiply_opacity(shown);
             ui.set_width(520.0);
             title(ui, tr("Записать в клавиатуру?", "Write to the keyboard?"));
             muted(ui, tr(
@@ -482,7 +567,7 @@ impl App {
                     ui.horizontal(|ui| {
                         let (rect, _) = ui.allocate_exact_size(vec2(54.0, 36.0), egui::Sense::hover());
                         let legend = work.key_name(p.spot);
-                        Cap { legend: &legend, tone: Tone::Grey, hovered: false, down: false }.paint(ui.painter(), rect);
+                        Cap { legend: &legend, mood: Mood::of(Tone::Grey) }.paint(ui.painter(), rect);
                         let (rect, _) = ui.allocate_exact_size(vec2(92.0, 36.0), egui::Sense::hover());
                         let layer = layer_name(p.layer as usize, layers);
                         ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, layer, normal(13.0), MUTED);
@@ -506,6 +591,9 @@ impl App {
             .inner
         });
         let (yes, no) = answer.inner;
+        if !self.asking {
+            return;
+        }
         if yes {
             self.writing = true;
             self.order(Order::Write { keys, macros: work.draft.macro_edit() });
@@ -515,33 +603,54 @@ impl App {
         }
     }
 
-    fn body(&mut self, ui: &mut Ui, work: &mut Work) {
+    /// `bar` is the height that the bar with edits takes at the moment.
+    fn body(&mut self, ui: &mut Ui, work: &mut Work, bar: f32) {
+        let behind = self.turns.0 - follow(ui.ctx(), Id::unique("turns"), self.turns.0, 0.24);
+        let part = (1.0 - behind).clamp(0.0, 1.0);
+        // The next page comes from the side its tab is on.
+        let side = vec2(18.0 * self.turns.1, 0.0);
         match self.page {
-            Page::Macros => self.macro_page(ui, work),
-            Page::Device => self.device_page(ui, work),
-            Page::About => self.about_page(ui),
+            Page::Macros => enter(ui, part, side, |ui| self.macro_page(ui, work)),
+            Page::Device => enter(ui, part, side, |ui| self.device_page(ui, work)),
+            Page::About => enter(ui, part, side, |ui| self.about_page(ui)),
             Page::Light | Page::Keys => {
                 let room = ui.available_size();
-                let width = keyboard::width_for_height(&work.board, room.y * 0.5).min(room.x);
-                let side = (room.x - width) / 2.0;
-                let tabs = self.page == Page::Keys;
-                ui.horizontal_top(|ui| {
-                    ui.add_space(side);
-                    ui.vertical(|ui| {
-                        ui.set_width(width);
-                        if tabs {
-                            self.layer_tabs(ui, work);
-                            self.key_editor(ui, work, width);
-                        } else {
-                            ui.add_space(8.0);
-                            self.glowing_keyboard(ui, work, width);
-                        }
+                // The keyboard does not change its size when the bar comes and goes.
+                let width = keyboard::width_for_height(&work.board, (room.y + bar - EDITS) * 0.5).min(room.x);
+                let left = (room.x - width) / 2.0;
+                let layers = self.page == Page::Keys;
+                // Both pages share one keyboard, so it stays and only the rest changes.
+                let shared = matches!(self.page_before, Page::Light | Page::Keys);
+                let (whole, rest) = if shared { (1.0, part) } else { (part, 1.0) };
+                enter(ui, whole, side, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(left);
+                        ui.vertical(|ui| {
+                            ui.set_width(width);
+                            let top = ui.cursor().top();
+                            if layers {
+                                enter(ui, rest, vec2(0.0, 0.0), |ui| self.layer_tabs(ui, work));
+                            }
+                            let gap = follow(ui.ctx(), Id::unique("keyboard-top"), if layers { 42.0 } else { 8.0 }, 0.24);
+                            ui.add_space(top + gap - ui.cursor().top());
+                            if layers { self.key_editor(ui, work, width) } else { self.glowing_keyboard(ui, work, width) }
+                        });
                     });
+                    ui.add_space(14.0);
+                    enter(ui, rest, side, |ui| if layers { self.keys_panel(ui, work) } else { self.light_panel(ui, work) });
                 });
-                ui.add_space(14.0);
-                if tabs { self.keys_panel(ui, work) } else { self.light_panel(ui, work) }
             }
         }
+    }
+
+    /// How far the wave of light has got, while there is one.
+    pub fn wave(&self, ctx: &egui::Context) -> Option<f32> {
+        progress(ctx, self.wave, 0.9)
+    }
+
+    /// Keys of the board that are down right now.
+    pub fn held(&self, work: &Work) -> Vec<usize> {
+        work.held(&self.down)
     }
 
     fn show_toast(&mut self, ctx: &egui::Context) {
@@ -551,9 +660,13 @@ impl App {
             self.toast = None;
             return;
         }
-        ctx.request_repaint_after(left);
-        let place = egui::Area::new(egui::Id::unique("toast")).anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -80.0));
-        place.order(egui::Order::Foreground).show(ctx, |ui| {
+        // It comes up from the bottom edge and goes back there.
+        let (age, left) = (t.since.elapsed().as_secs_f32(), left.as_secs_f32());
+        let shown = if motion::is_calm() { 1.0 } else { ease(age / 0.22).min(ease(left / 0.18)) };
+        ctx.request_repaint_after(Duration::from_secs_f32(if shown < 1.0 { 0.0 } else { (left - 0.18).max(0.0) }));
+        let place = egui::Area::new(Id::unique("toast")).fade_in(false).order(egui::Order::Foreground);
+        place.anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -80.0 + 26.0 * (1.0 - shown))).show(ctx, |ui| {
+            ui.multiply_opacity(shown);
             let (fill, ink) = if t.bad { (RED, INK) } else { (TEXT, INK) };
             Frame::new().fill(fill).corner_radius(6).inner_margin(vec2(16.0, 10.0)).show(ui, |ui| {
                 ui.label(RichText::new(&t.text).font(strong(14.0)).color(ink));
@@ -588,43 +701,75 @@ impl App {
     }
 
     pub fn go(&mut self, page: Page) {
-        self.page = page;
+        if page != self.page {
+            self.turns = (self.turns.0 + 1.0, if page as u8 > self.page as u8 { 1.0 } else { -1.0 });
+            self.page_before = std::mem::replace(&mut self.page, page);
+        }
+    }
+
+    /// Remembers which keys are down, as far as the window hears about them.
+    fn watch_keys(&mut self, ctx: &egui::Context) {
+        ctx.input(|i| {
+            for e in &i.events {
+                match e {
+                    egui::Event::Key { key, physical_key, pressed, .. } => {
+                        let Some(code) = usb_code(physical_key.unwrap_or(*key)) else { continue };
+                        self.down.retain(|c| *c != code);
+                        if *pressed {
+                            self.down.push(code);
+                        }
+                    }
+                    egui::Event::WindowFocused(false) => self.down.clear(),
+                    _ => {}
+                }
+            }
+        });
     }
 
     pub fn draw(&mut self, ui: &mut Ui) {
-        self.listen_to_worker();
         let ctx = ui.ctx().clone();
-        let bar = |fill: Color32| Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(24, 0));
-        Panel::top("top").exact_size(64.0).show_separator_line(false).frame(bar(BACK)).show(ui, |ui| self.top_bar(ui));
+        self.listen_to_worker(ctx.input(|i| i.time));
+        self.watch_keys(&ctx);
+        self.contents(ui, &ctx);
+        window::edges(ui);
+        self.show_toast(&ctx);
+        self.after_frame(&ctx);
+    }
+
+    fn contents(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let top = Frame::new().fill(BACK).inner_margin(Margin { left: 24, ..Margin::ZERO });
+        Panel::top("top").exact_size(64.0).show_separator_line(false).frame(top).show(ui, |ui| self.top_bar(ui));
 
         let Some(mut work) = self.work.take() else {
-            egui::CentralPanel::default().frame(bar(BACK)).show(ui, |ui| match self.page {
+            let frame = Frame::new().fill(BACK).inner_margin(Margin::symmetric(24, 0));
+            egui::CentralPanel::default().frame(frame).show(ui, |ui| match self.page {
                 Page::About => self.about_page(ui),
                 _ => self.welcome(ui),
             });
-            self.show_toast(&ctx);
-            self.after_frame(&ctx);
             return;
         };
         let newest = self.settings.new_firmware && self.demo.is_none();
         work.vendor = if newest { work.board.vendor_keys[work.board.vendor_keys.len() - 1] } else { work.board.vendor_keys[0] };
-        if work.draft.waiting() > 0 || work.draft.light_edits() != (None, None) {
-            let panel = Panel::bottom("edits").exact_size(60.0).show_separator_line(false).frame(bar(PANEL));
-            panel.show(ui, |ui| self.edits_bar(ui, &mut work));
+        let edited = work.draft.waiting() > 0 || work.draft.light_edits() != (None, None);
+        let bar = (EDITS * switch(ctx, Id::unique("edits"), edited, if edited { 0.24 } else { 0.16 })).round();
+        if bar > 0.0 {
+            let panel = Panel::bottom("edits").exact_size(bar).show_separator_line(false).frame(Frame::new().fill(PANEL));
+            panel.show(ui, |ui| {
+                // The content has its full height from the start and comes up together with the edge of the bar.
+                let whole = Rect::from_min_size(ui.max_rect().min, vec2(ui.max_rect().width(), EDITS));
+                let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(whole.shrink2(vec2(24.0, 0.0))));
+                self.edits_bar(&mut inside, &mut work, !edited);
+            });
         }
-        let frame = Frame::new().fill(BACK).inner_margin(egui::Margin { left: 24, right: 24, top: 4, bottom: 18 });
-        egui::CentralPanel::default().frame(frame).show(ui, |ui| self.body(ui, &mut work));
-        if self.asking {
-            self.ask(&ctx, &work);
-        }
+        let frame = Frame::new().fill(BACK).inner_margin(Margin { left: 24, right: 24, top: 4, bottom: 18 });
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| self.body(ui, &mut work, bar));
+        self.ask(ctx, &work);
         let typing = ctx.memory(|m| m.focused().is_some());
         let shortcut = !typing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
         if std::mem::take(&mut self.undo) || shortcut {
             work.draft.undo();
         }
         self.work = Some(work);
-        self.show_toast(&ctx);
-        self.after_frame(&ctx);
     }
 }
 

@@ -1,9 +1,10 @@
 //! The big keyboard in the middle of the window.
 
-use super::theme::{CASE, Cap, INK, LINE, TEXT, Tone, fitted, shade, strong};
+use super::motion::{ease, progress};
+use super::theme::{CASE, Cap, INK, LINE, Mood, TEXT, Tone, fitted, strong};
 use crate::board::Board;
 use crate::keycodes::Legend;
-use eframe::egui::{self, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, CursorIcon, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 pub struct Look {
     pub legend: Legend,
@@ -12,12 +13,47 @@ pub struct Look {
     pub changed: bool,
 }
 
+/// What the mouse does to the keys.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Hand {
+    #[default]
+    Nothing,
+    /// Picks keys and drags them onto each other.
+    Moves,
+    /// Paints every key it is dragged over.
+    Paints,
+}
+
+/// What goes on with the keyboard as a whole.
+#[derive(Default)]
+pub struct Scene<'a> {
+    pub hand: Hand,
+    /// Colour of the light strip under the case by position from 0 to 1.
+    pub strip: Option<&'a dyn Fn(f32) -> Color32>,
+    /// Keys that are down on the real keyboard.
+    pub held: &'a [usize],
+    /// How far a wave of light has run over the keys, from 0 to 1.
+    pub wave: Option<f32>,
+}
+
 #[derive(Default)]
 pub struct Touched {
     pub clicked: Option<usize>,
     pub hovered: Option<usize>,
     /// One key was dragged onto another: (from, to), as indexes into `Board::keys`.
     pub dropped: Option<(usize, usize)>,
+    /// Keys the brush went over since the last frame.
+    pub painted: Vec<usize>,
+    /// The key whose colour was asked for with the right button.
+    pub sampled: Option<usize>,
+}
+
+/// A key on its way to its place after a swap.
+#[derive(Clone, Copy)]
+struct Flight {
+    key: usize,
+    from: Vec2,
+    start: f64,
 }
 
 const PAD: f32 = 12.0;
@@ -32,18 +68,24 @@ pub fn width_for_height(board: &Board, height: f32) -> f32 {
     (height - 2.0 * PAD) / h * w + 2.0 * PAD
 }
 
-pub fn show(
-    ui: &mut Ui,
-    board: &Board,
-    width: f32,
-    draggable: bool,
-    strip: Option<&dyn Fn(f32) -> Color32>,
-    look: impl Fn(usize) -> Look,
-) -> Touched {
+/// Brightness of the wave at a key, and whether the wave has already passed its middle.
+fn wave_at(board: &Board, i: usize, part: f32) -> (f32, bool) {
+    const HALF: f32 = 2.4;
+    let k = &board.keys[i];
+    // The front leans a little, like light falling from the side.
+    let lean = 0.4 * board.size().1;
+    let front = part * (board.size().0 + lean + 2.0 * HALF) - HALF;
+    let ahead = k.x + k.w / 2.0 + 0.4 * k.y - front;
+    ((1.0 - ahead.abs() / HALF).max(0.0), ahead < 0.0)
+}
+
+pub fn show(ui: &mut Ui, board: &Board, width: f32, scene: Scene, look: impl Fn(usize) -> Look) -> Touched {
     let (area, _) = ui.allocate_exact_size(vec2(width, height(board, width)), Sense::hover());
     let unit = (width - 2.0 * PAD) / board.size().0;
     let p = ui.painter().clone();
-    if let Some(colour) = strip {
+    let ctx = ui.ctx().clone();
+    let root = Id::unique("keyboard");
+    if let Some(colour) = scene.strip {
         under_light(&p, area, colour);
     }
     p.rect(area, 12, CASE, Stroke::new(1.0, LINE), StrokeKind::Inside);
@@ -53,72 +95,121 @@ pub fn show(
         let min = area.min + vec2(PAD + k.x * unit, PAD + k.y * unit);
         Rect::from_min_size(min, vec2(k.w * unit, unit)).shrink(unit * 0.04)
     };
-    let mut touched = Touched::default();
-    let mut dragged = None;
+    let all = 0..board.keys.len();
+    let key_at = |at: Pos2| all.clone().find(|j| place(*j).expand(unit * 0.05).contains(at));
     let is_knob = |i: usize| board.knob == Some((board.keys[i].row, board.keys[i].col));
-    for i in 0..board.keys.len() {
-        let rect = place(i);
-        let sense = if draggable { Sense::click_and_drag() } else { Sense::hover() };
-        let r = ui.interact(rect, ui.scope_id().with(("key", i)), sense);
-        let l = look(i);
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &l.legend.main));
-        if r.clicked() || r.drag_started() {
-            touched.clicked = Some(i);
-        }
-        if r.hovered() {
-            touched.hovered = Some(i);
-        }
-        if r.dragged() || r.drag_stopped() {
-            let over = r.interact_pointer_pos().and_then(|at| (0..board.keys.len()).find(|j| place(*j).contains(at)));
-            if r.drag_stopped() {
-                touched.dropped = over.filter(|j| *j != i).map(|j| (i, j));
-            } else {
-                dragged = Some((i, over));
+
+    let sense = if scene.hand == Hand::Nothing { Sense::hover() } else { Sense::click_and_drag() };
+    let responses: Vec<Response> = all.clone().map(|i| ui.interact(place(i), root.with(i), sense)).collect();
+    let mut touched = Touched { hovered: responses.iter().position(|r| r.hovered()), ..Default::default() };
+    let active = responses.iter().position(|r| r.dragged() || r.drag_stopped() || r.is_pointer_button_down_on());
+    let mut dragged = None;
+    match scene.hand {
+        Hand::Nothing => {}
+        Hand::Moves => {
+            touched.clicked = responses.iter().position(|r| r.clicked() || r.drag_started());
+            if let Some((i, r)) = active.map(|i| (i, &responses[i])) {
+                let over = r.interact_pointer_pos().and_then(key_at);
+                if r.drag_stopped() {
+                    touched.dropped = over.filter(|j| *j != i).map(|j| (i, j));
+                } else if r.dragged() {
+                    dragged = Some((i, over.filter(|j| *j != i)));
+                }
             }
         }
-        let hot = draggable && r.hovered();
-        paint(&p, rect, &l, is_knob(i), hot, draggable && r.is_pointer_button_down_on());
+        Hand::Paints => {
+            let (now, step, first) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.delta(), i.pointer.primary_down()));
+            if let (Some(at), Some(_), true) = (now, active, first) {
+                // A quick hand skips keys between two frames, so the whole way is checked.
+                let parts = (step.length() / (unit * 0.3)).ceil().clamp(1.0, 60.0);
+                let way = (0..=parts as usize).filter_map(|n| key_at(at - step * (n as f32 / parts)));
+                touched.painted.extend(way);
+                touched.painted.dedup();
+            }
+            touched.clicked = responses.iter().position(|r| r.clicked());
+            touched.painted.extend(touched.clicked);
+            touched.sampled = responses.iter().position(|r| r.secondary_clicked());
+            if touched.hovered.is_some() {
+                ctx.set_cursor_icon(CursorIcon::Crosshair);
+            }
+        }
+    }
+    if let (Some((from, to)), Some(at)) = (touched.dropped, ctx.pointer_interact_pos()) {
+        let start = ui.input(|i| i.time);
+        let flights = [
+            Flight { key: to, from: at - place(to).center(), start },
+            Flight { key: from, from: place(to).center() - place(from).center(), start },
+        ];
+        ctx.data_mut(|d| d.insert_temp(root, flights));
+    }
+    let flights: Option<[Flight; 2]> = ctx.data(|d| d.get_temp(root));
+
+    let mut late = vec![];
+    for (i, r) in responses.iter().enumerate() {
+        let rect = place(i);
+        let mut l = look(i);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &l.legend.main));
+        if is_knob(i) && matches!(l.tone, Tone::Lit(_)) {
+            l.tone = Tone::Dim;
+        }
+        let wave = scene.wave.map(|part| wave_at(board, i, part));
+        // The light comes on behind the wave. A key that is being carried leaves an empty place.
+        if wave.is_some_and(|w| !w.1) && matches!(l.tone, Tone::Lit(_)) || dragged.is_some_and(|d| d.0 == i) {
+            l.tone = Tone::Dim;
+        }
+        let held = scene.held.contains(&i);
+        let hot = scene.hand != Hand::Nothing && r.hovered();
+        let pressed = scene.hand == Hand::Moves && r.is_pointer_button_down_on() || scene.hand == Hand::Paints && hot && active.is_some();
+        let mut mood = Mood::follow(&ctx, r.id, l.tone, hot || held, pressed || held);
+        mood.white = mood.white.max(wave.map_or(0.0, |w| w.0 * 0.9));
+        let flight = flights.iter().flatten().find(|f| f.key == i);
+        let away = flight.and_then(|f| Some(f.from * (1.0 - ease(progress(&ctx, f.start, 0.24)?))));
+        match away {
+            Some(shift) => late.push((rect.translate(shift), l, mood, i)),
+            None => paint(&p, rect, &l, mood, is_knob(i)),
+        }
         if r.has_focus() {
             p.rect_stroke(rect.expand(2.0), unit * 0.17, Stroke::new(1.5, TEXT), StrokeKind::Outside);
         }
     }
+    // Flying keys pass above the others, the one that was let go above all.
+    late.sort_by_key(|(.., i)| flights.is_some_and(|f| f[0].key == *i));
+    for (rect, l, mood, i) in late {
+        paint(&p, rect, &l, mood, is_knob(i));
+    }
     if let Some((from, over)) = dragged {
-        if let Some(to) = over.filter(|to| *to != from) {
+        if let Some(to) = over {
             p.rect_stroke(place(to).expand(1.0), unit * 0.17, Stroke::new(2.0, TEXT), StrokeKind::Outside);
         }
-        if let Some(at) = ui.ctx().pointer_interact_pos() {
-            let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("drag"));
-            let float = ui.ctx().layer_painter(layer);
-            let rect = Rect::from_center_size(at, place(from).size());
-            paint(&float, rect, &Look { tone: Tone::White, ..look(from) }, is_knob(from), false, false);
+        if let Some(at) = ctx.pointer_interact_pos() {
+            let float = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, root.with("drag")));
+            let rect = Rect::from_center_size(at, place(from).size() * 1.05);
+            let l = Look { tone: Tone::White, ..look(from) };
+            paint(&float, rect, &l, Mood::of(Tone::White), is_knob(from));
         }
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        ctx.set_cursor_icon(CursorIcon::Grabbing);
     }
     touched
 }
 
-fn paint(p: &egui::Painter, rect: Rect, l: &Look, knob: bool, hovered: bool, down: bool) {
+fn paint(p: &egui::Painter, rect: Rect, l: &Look, mood: Mood, knob: bool) {
     if knob {
-        paint_knob(p, rect, l, hovered);
+        paint_knob(p, rect, l, mood);
     } else {
-        Cap { legend: &l.legend, tone: l.tone, hovered, down }.paint(p, rect);
+        Cap { legend: &l.legend, mood }.paint(p, rect);
     }
     if l.changed {
         let side = (rect.height() * 0.1).max(5.0);
         let corner = rect.right_bottom() - vec2(rect.height() * 0.17, rect.height() * 0.24);
         let mark = Rect::from_center_size(corner, vec2(side, side));
-        p.rect_filled(mark, 1, if l.tone == Tone::White { INK } else { TEXT });
+        p.rect_filled(mark, 1, TEXT.lerp_to_gamma(INK, mood.white));
     }
 }
 
-fn paint_knob(p: &egui::Painter, rect: Rect, l: &Look, hovered: bool) {
+fn paint_knob(p: &egui::Painter, rect: Rect, l: &Look, mood: Mood) {
     let r = rect.width() / 2.0;
-    let (face, ink) = match l.tone {
-        Tone::White => (TEXT, INK),
-        Tone::Lit(_) | Tone::Dim => (super::theme::PANEL, super::theme::MUTED),
-        Tone::Grey => (if hovered { super::theme::CAP_HOVER } else { super::theme::CAP }, TEXT),
-    };
-    p.circle_filled(rect.center(), r, shade(face, 0.62));
+    let (face, edge, ink) = mood.colours();
+    p.circle_filled(rect.center(), r, edge);
     p.circle_filled(rect.center(), r * 0.84, face);
     let mark = [rect.center() - vec2(0.0, r * 0.76), rect.center() - vec2(0.0, r * 0.52)];
     p.line_segment(mark, Stroke::new(2.0, ink));
@@ -153,4 +244,20 @@ fn under_light(p: &egui::Painter, area: Rect, colour: &dyn Fn(f32) -> Color32) {
         }
     }
     p.add(mesh);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wave_starts_before_the_first_key_and_ends_after_the_last() {
+        for model in Board::all() {
+            let board = Board::new(model);
+            for i in 0..board.keys.len() {
+                assert!(!wave_at(&board, i, 0.0).1, "nothing is lit at the start");
+                assert_eq!(wave_at(&board, i, 1.0), (0.0, true), "everything is lit at the end: {i}");
+            }
+        }
+    }
 }

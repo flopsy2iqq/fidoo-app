@@ -98,7 +98,8 @@ impl App {
             (false, false) => Tone::Grey,
         };
         let down = r.is_pointer_button_down_on();
-        Cap { legend: &legend, tone, hovered: r.hovered(), down }.paint(ui.painter(), key);
+        let mood = Mood::follow(ui.ctx(), r.id, tone, r.hovered(), down);
+        Cap { legend: &legend, mood }.paint(ui.painter(), key);
         let (text, ink) = match (text.is_empty(), on || r.hovered()) {
             (true, _) => (tr("Пусто", "Empty").to_string(), MUTED.gamma_multiply(0.6)),
             (false, true) => (text, TEXT),

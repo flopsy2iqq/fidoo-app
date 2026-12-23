@@ -1,5 +1,6 @@
 //! Who made this, where it lives and how to support it.
 
+use super::motion;
 use super::theme::*;
 use crate::app::{App, open_outside};
 use crate::i18n::{is_russian, set_russian, tr};
@@ -40,7 +41,7 @@ impl App {
 
     fn about(&mut self, ui: &mut Ui, width: f32) {
         ui.horizontal_top(|ui| {
-            sign(ui, 150.0);
+            sign(ui, 150.0, self.pressed(ui.ctx()));
             ui.add_space(26.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
@@ -96,6 +97,18 @@ impl App {
                         if toggle(ui, name, is_russian() == ru).clicked() {
                             set_russian(ru);
                             self.settings.russian = Some(ru);
+                            self.keep_settings();
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label(tr("Движение в окне", "Movement in the window"));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    for (name, calm) in [(tr("Плавное", "Smooth"), false), (tr("Без движения", "None"), true)] {
+                        if toggle(ui, name, motion::is_calm() == calm).clicked() {
+                            motion::set_calm(calm);
+                            self.settings.calm = calm;
                             self.keep_settings();
                         }
                     }

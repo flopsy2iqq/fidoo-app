@@ -1,6 +1,7 @@
 //! Lighting: pick an effect from miniatures, set brightness, speed and colour.
 
-use super::keyboard::{self, Look};
+use super::keyboard::{self, Look, Scene};
+use super::motion::{ease, progress};
 use super::theme::*;
 use crate::app::{App, Link, Work};
 use crate::board::{Fx, FxGroup, Model};
@@ -18,6 +19,8 @@ pub struct LightPage {
     lamp: bool,
     /// The list has already been scrolled to the current effect.
     found: bool,
+    /// The effect on the screen, the one before it and when they changed places.
+    shown: Option<(u8, u8, f64)>,
 }
 
 const SIDE: f32 = 280.0;
@@ -57,12 +60,24 @@ fn resting(c: Color32) -> Color32 {
 
 impl App {
     /// The keyboard as it glows right now.
-    pub fn glowing_keyboard(&self, ui: &mut Ui, work: &Work, width: f32) {
-        let seconds = ui.input(|i| i.time) as f32;
+    pub fn glowing_keyboard(&mut self, ui: &mut Ui, work: &Work, width: f32) {
+        let time = ui.input(|i| i.time);
+        let seconds = time as f32;
         let light = work.draft.light().unwrap_or_default();
         let fx = work.board.effect(light.effect);
         let value = seen(light.brightness, work.board.max_brightness);
-        let colours = effects::frame(fx, light, value, &work.spots, seconds);
+        let mut colours = effects::frame(fx, light, value, &work.spots, seconds);
+        // One effect melts into the next.
+        let shown = self.light.shown.get_or_insert((light.effect, light.effect, f64::NEG_INFINITY));
+        if shown.0 != light.effect {
+            *shown = (light.effect, shown.0, time);
+        }
+        if let Some(part) = progress(ui.ctx(), shown.2, 0.35) {
+            let before = effects::frame(work.board.effect(shown.1), light, value, &work.spots, seconds);
+            for (c, was) in colours.iter_mut().flatten().zip(before.iter().flatten()) {
+                *c = (*was as f32 + (*c as f32 - *was as f32) * ease(part)) as u8;
+            }
+        }
         let lamp = work.board.lamp.as_ref().zip(work.draft.lamp()).map(|(l, now)| {
             let kind = lamp_kind(work.board.model, now.effect);
             let look = effects::Lamp { kind, speed: now.speed as f32 / l.max_speed as f32 };
@@ -71,7 +86,9 @@ impl App {
         });
         let strip = lamp.as_ref().map(|f| f as &dyn Fn(f32) -> Color32);
         let names = work.names();
-        keyboard::show(ui, &work.board, width, false, strip, |i| {
+        let held = self.held(work);
+        let scene = Scene { strip, held: &held, wave: self.wave(ui.ctx()), ..Default::default() };
+        keyboard::show(ui, &work.board, width, scene, |i| {
             let code = work.draft.base().layers[0][work.board.cell(&work.board.keys[i])];
             let c = rgb(colours[i]);
             let lit = c.r().max(c.g()).max(c.b()) > 12;
@@ -121,11 +138,12 @@ impl App {
     fn effects(&mut self, ui: &mut Ui, work: &Work, light: &mut Light) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 20.0;
-            if tab(ui, tr("Все", "All"), self.light.group.is_none(), 13.5).clicked() {
+            let row = Tabs::new(ui, "effects", 13.5);
+            if row.tab(ui, tr("Все", "All"), self.light.group.is_none()).clicked() {
                 self.light.group = None;
             }
             for g in FxGroup::ALL {
-                if tab(ui, g.name(), self.light.group == Some(g), 13.5).clicked() {
+                if row.tab(ui, g.name(), self.light.group == Some(g)).clicked() {
                     self.light.group = Some(g);
                 }
             }
@@ -191,12 +209,13 @@ impl App {
         if has_lamp {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 20.0;
-                if tab(ui, tr("Под клавишами", "Under the keys"), !self.light.lamp, 13.5).clicked() {
+                let row = Tabs::new(ui, "lights", 13.5);
+                if row.tab(ui, tr("Под клавишами", "Under the keys"), !self.light.lamp).clicked() {
                     self.light.lamp = false;
                 }
                 let under = work.board.model == Model::Qk61V1;
                 let strip = if under { tr("Нижний свет", "Underglow") } else { tr("Логотип", "Logo") };
-                if tab(ui, strip, self.light.lamp, 13.5).clicked() {
+                if row.tab(ui, strip, self.light.lamp).clicked() {
                     self.light.lamp = true;
                 }
             });

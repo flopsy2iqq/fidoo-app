@@ -8,6 +8,15 @@ pub const TRANSPARENT: u16 = 0x0001;
 /// Esc that types a tilde together with Shift.
 const GRAVE_ESC: u16 = 0x7C16;
 
+/// The plain key that a short press of this code sends, if any.
+pub fn typed(codec: Codec, code: u16) -> Option<u8> {
+    match codec.decode(code) {
+        _ if code == GRAVE_ESC => Some(0x29),
+        Action::Key(key) | Action::Combo { key, .. } | Action::HoldMod { key, .. } | Action::HoldLayer { key, .. } => Some(key),
+        _ => None,
+    }
+}
+
 pub const CTRL: u8 = 0x01;
 pub const SHIFT: u8 = 0x02;
 pub const ALT: u8 = 0x04;

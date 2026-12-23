@@ -1,10 +1,11 @@
 //! The look of the app: a grey keyboard with one white key in it.
 //! White marks what is chosen or matters most. The only colours are those of the backlight itself.
 
+use super::motion::{follow, follow_rect, glide, switch};
 use crate::keycodes::Legend;
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Layout,
-    Painter, Pos2, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    self, Align, Color32, Context, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Id,
+    Layout, Painter, Pos2, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
     epaint::text::VariationCoords, pos2, vec2,
 };
 use std::sync::Arc;
@@ -109,11 +110,12 @@ fn focus_ring(ui: &Ui, r: &Response, rect: Rect, radius: f32) {
     }
 }
 
-/// The body of a key: a flat face over a darker lower edge. Returns the face, which sinks when pressed.
-fn body(p: &Painter, rect: Rect, face: Color32, edge: Color32, down: bool) -> Rect {
+/// The body of a key: a flat face over a darker lower edge. Returns the face, which sinks when pressed:
+/// `down` goes from 0 to 1.
+fn body(p: &Painter, rect: Rect, face: Color32, edge: Color32, down: f32) -> Rect {
     let drop = (rect.height() * 0.09).clamp(2.0, 14.0);
     let radius = (rect.height() * 0.15).clamp(4.0, 26.0);
-    let sunk = if down { drop * 0.7 } else { 0.0 };
+    let sunk = down * drop * 0.8;
     let top = Rect::from_min_max(pos2(rect.left(), rect.top() + sunk), pos2(rect.right(), rect.bottom() - drop + sunk));
     p.rect_filled(Rect::from_min_max(top.min, rect.max), radius, edge);
     p.rect_filled(top, radius, face);
@@ -127,19 +129,16 @@ fn pressable(ui: &mut Ui, size: Vec2) -> (Rect, Response) {
 
 /// A button shaped like a key with its text in the middle.
 fn button(ui: &mut Ui, text: &str, on: bool, height: f32, padding: f32) -> Response {
-    let ink = if on { INK } else { TEXT };
     let size = if height < 32.0 { 12.5 } else { 13.5 };
-    let g = ui.painter().layout_no_wrap(text.into(), strong(size), ink);
+    let g = ui.painter().layout_no_wrap(text.into(), strong(size), TEXT);
     let (rect, r) = pressable(ui, vec2((g.size().x + 2.0 * padding).max(height), height));
     r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
-    let (face, edge) = match (on, r.hovered()) {
-        (true, false) => (TEXT, WHITE_EDGE),
-        (true, true) => (Color32::WHITE, WHITE_EDGE),
-        (false, false) => (CAP, shade(CAP, 0.62)),
-        (false, true) => (CAP_HOVER, shade(CAP_HOVER, 0.62)),
-    };
-    let top = body(ui.painter(), rect, face, edge, r.is_pointer_button_down_on());
-    ui.painter().galley(top.center() - g.size() / 2.0, g, ink);
+    // The text is a part of the id: when the row changes, a new button must not inherit an old look.
+    let tone = if on { Tone::White } else { Tone::Grey };
+    let mood = Mood::follow(ui.ctx(), r.id.with(text), tone, r.hovered(), r.is_pointer_button_down_on());
+    let (face, edge, ink) = mood.colours();
+    let top = body(ui.painter(), rect, face, edge, mood.down);
+    ui.painter().galley_with_override_text_color(top.center() - g.size() / 2.0, g, ink);
     focus_ring(ui, &r, rect, 6.0);
     r
 }
@@ -164,23 +163,37 @@ pub fn link(ui: &mut Ui, text: &str) -> Response {
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// One of several pages or groups. The current one is underlined.
-pub fn tab(ui: &mut Ui, text: &str, on: bool, size: f32) -> Response {
-    let ink = if on { TEXT } else { MUTED };
-    let font = if on { strong(size) } else { normal(size) };
-    // Room for the bold text is kept, so the row does not shift when another tab is chosen.
-    let width = ui.painter().layout_no_wrap(text.into(), strong(size), ink).size().x;
-    let (rect, r) = pressable(ui, vec2(width + 2.0, size * 2.3));
-    r.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, text));
-    let ink = if r.hovered() { TEXT } else { ink };
-    let g = ui.painter().layout_no_wrap(text.into(), font, ink);
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, ink);
-    if on {
-        let y = rect.bottom() - 1.0;
-        ui.painter().hline(rect.left()..=rect.right(), y, Stroke::new(2.0, TEXT));
+/// A row of pages or groups. The chosen one is underlined, and the line slides over to the next choice.
+pub struct Tabs {
+    line: Id,
+    origin: Pos2,
+    size: f32,
+}
+
+impl Tabs {
+    /// Call it inside the row. The name tells this row from the others.
+    pub fn new(ui: &Ui, name: &str, size: f32) -> Self {
+        Tabs { line: Id::unique(("tabs", name)), origin: ui.max_rect().min, size }
     }
-    focus_ring(ui, &r, rect, 2.0);
-    r
+
+    pub fn tab(&self, ui: &mut Ui, text: &str, on: bool) -> Response {
+        let font = if on { strong(self.size) } else { normal(self.size) };
+        // Room for the bold text is kept, so the row does not shift when another tab is chosen.
+        let width = ui.painter().layout_no_wrap(text.into(), strong(self.size), TEXT).size().x;
+        let (rect, r) = pressable(ui, vec2(width + 2.0, self.size * 2.3));
+        r.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, text));
+        let bright = switch(ui.ctx(), self.line.with(text), on || r.hovered(), 0.12);
+        let ink = MUTED.lerp_to_gamma(TEXT, bright);
+        let g = ui.painter().layout_no_wrap(text.into(), font, ink);
+        ui.painter().galley(rect.center() - g.size() / 2.0, g, ink);
+        if on {
+            let under = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max);
+            let line = follow_rect(ui.ctx(), self.line, under, self.origin, 0.2);
+            ui.painter().rect_filled(line, 0, TEXT);
+        }
+        focus_ring(ui, &r, rect, 2.0);
+        r
+    }
 }
 
 /// Asks for the next picture of an animation: smooth in front of the user, slow in the background.
@@ -235,7 +248,11 @@ pub fn strip(
             }
         });
     }
-    let at = track.left() + track.width() * (*value).min(max) as f32 / max as f32;
+    // Under the finger the handle keeps up exactly, otherwise it glides to its new place.
+    let hold = r.is_pointer_button_down_on() || r.dragged();
+    let part = (*value).min(max) as f32 / max as f32;
+    let part = follow(ui.ctx(), Id::unique(("strip", name)), part, if hold { 0.0 } else { 0.18 });
+    let at = track.left() + track.width() * part;
     paint(ui.painter(), track, at);
     let handle = Rect::from_center_size(pos2(at, track.center().y), vec2(6.0, 20.0));
     ui.painter().rect_filled(handle.expand(2.0), 4, BACK);
@@ -256,33 +273,84 @@ pub enum Tone {
     Lit(Color32),
 }
 
+/// How a key looks at this moment, perhaps on its way from one tone to another. All parts go from 0 to 1.
+#[derive(Clone, Copy, Default)]
+pub struct Mood {
+    pub hover: f32,
+    pub down: f32,
+    pub white: f32,
+    dim: f32,
+    lit: f32,
+    light: Color32,
+}
+
+impl Mood {
+    /// A key that only illustrates something.
+    pub fn of(tone: Tone) -> Self {
+        let part = |on: bool| on as u8 as f32;
+        Mood {
+            white: part(tone == Tone::White),
+            dim: part(tone == Tone::Dim),
+            lit: part(matches!(tone, Tone::Lit(_))),
+            light: if let Tone::Lit(c) = tone { c } else { Color32::TRANSPARENT },
+            ..Default::default()
+        }
+    }
+
+    /// Eases the key with this id towards the tone it should have.
+    pub fn follow(ctx: &Context, id: Id, tone: Tone, hovered: bool, down: bool) -> Self {
+        let to = Mood::of(tone);
+        let part = |on: bool| on as u8 as f32;
+        // A key goes down at once and comes back softly.
+        let press = (part(down), if down { 0.05 } else { 0.18 });
+        let [hover, down, white, dim, lit] =
+            glide(ctx, id, [(part(hovered), 0.12), press, (to.white, 0.14), (to.dim, 0.16), (to.lit, 0.22)]);
+        let light = match tone {
+            Tone::Lit(c) => {
+                ctx.data_mut(|d| d.insert_temp(id.with("light"), c));
+                c
+            }
+            // The light that is still going out.
+            _ if lit > 0.0 => ctx.data(|d| d.get_temp(id.with("light"))).unwrap_or_default(),
+            _ => Color32::TRANSPARENT,
+        };
+        Mood { hover, down, white, dim, lit, light }
+    }
+
+    /// Face, lower edge and ink.
+    pub fn colours(&self) -> (Color32, Color32, Color32) {
+        let mix = |a: Color32, b: Color32, t: f32| a.lerp_to_gamma(b, t);
+        let hover = self.hover;
+        let grey = mix(CAP, CAP_HOVER, hover);
+        let dim = mix(PANEL, CAP, hover);
+        let face = mix(mix(mix(grey, dim, self.dim), PANEL, self.lit), mix(TEXT, Color32::WHITE, hover), self.white);
+        let edge = mix(mix(shade(grey, 0.62), shade(dim, 0.68), self.dim), shade(PANEL, 0.6), self.lit);
+        let faint = mix(MUTED.gamma_multiply(0.55), MUTED, hover);
+        let glowing = mix(self.light, Color32::WHITE, 0.3);
+        let ink = mix(mix(mix(TEXT, faint, self.dim), glowing, self.lit), INK, self.white);
+        (face, mix(edge, WHITE_EDGE, self.white), ink)
+    }
+}
+
 /// A keycap with its legends in the corners, the way they are printed on real keys.
 pub struct Cap<'a> {
     pub legend: &'a Legend,
-    pub tone: Tone,
-    pub hovered: bool,
-    pub down: bool,
+    pub mood: Mood,
 }
 
 impl Cap<'_> {
     pub fn paint(&self, p: &Painter, rect: Rect) {
         let u = rect.height();
-        let (face, edge, ink) = match self.tone {
-            Tone::Grey if self.hovered => (CAP_HOVER, shade(CAP_HOVER, 0.62), TEXT),
-            Tone::Grey => (CAP, shade(CAP, 0.62), TEXT),
-            Tone::Dim if self.hovered => (CAP, shade(CAP, 0.62), MUTED),
-            Tone::Dim => (PANEL, shade(PANEL, 0.75), MUTED.gamma_multiply(0.55)),
-            Tone::White => (TEXT, WHITE_EDGE, INK),
-            Tone::Lit(c) => {
-                let radius = CornerRadius::same((u * 0.15) as u8);
-                let blur = (u * 0.26) as u8;
-                let glow = egui::Shadow { offset: [0, 0], blur, spread: 1, color: c.gamma_multiply(0.6) };
-                p.add(glow.as_shape(rect, radius));
-                p.rect_filled(rect.expand(1.0), radius, c.gamma_multiply(0.85));
-                (PANEL, shade(PANEL, 0.6), c.lerp_to_gamma(Color32::WHITE, 0.3))
-            }
-        };
-        let top = body(p, rect, face, edge, self.down);
+        let (face, edge, ink) = self.mood.colours();
+        let lit = self.mood.lit * (1.0 - self.mood.white);
+        if lit > 0.0 {
+            let c = self.mood.light;
+            let radius = CornerRadius::same((u * 0.15) as u8);
+            let glow = egui::Shadow { offset: [0, 0], blur: (u * 0.26) as u8, spread: 1, color: c.gamma_multiply(0.6 * lit) };
+            p.add(glow.as_shape(rect, radius));
+            p.rect_filled(rect.expand(1.0), radius, c.gamma_multiply(0.85 * lit));
+        }
+        let top = body(p, rect, face, edge, self.mood.down);
         let pad = vec2((u * 0.15).max(5.0), (u * 0.1).max(3.0));
         let inner = top.shrink2(pad);
         let soft = ink.gamma_multiply(0.62);
@@ -316,10 +384,10 @@ pub fn fitted(p: &Painter, text: &str, font: FontId, colour: Color32, width: f32
     p.layout_no_wrap(text.into(), FontId::new(size, font.family), colour)
 }
 
-/// The sign of the app: the white key with an F.
-pub fn sign(ui: &mut Ui, side: f32) {
+/// The sign of the app: the white key with an F. `down` goes from 0 to 1.
+pub fn sign(ui: &mut Ui, side: f32, down: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(side * 0.92, side), Sense::hover());
-    let top = body(ui.painter(), rect, TEXT, WHITE_EDGE, false);
+    let top = body(ui.painter(), rect, TEXT, WHITE_EDGE, down);
     let k = top.width() / 164.0;
     let at = |x: f32, y: f32| pos2(top.left() + (34.0 + x) * k, top.top() + (34.0 + y) * k);
     for (a, b) in [((0.0, 0.0), (17.0, 76.0)), ((0.0, 0.0), (54.0, 15.0)), ((0.0, 32.0), (49.0, 47.0))] {
@@ -331,13 +399,10 @@ pub fn sign(ui: &mut Ui, side: f32) {
 pub fn way_out(ui: &mut Ui, name: &str, address: &str, white: bool, width: f32) -> Response {
     let (rect, r) = pressable(ui, vec2(width, 92.0));
     r.widget_info(|| WidgetInfo::labeled(Role::Link, true, name));
-    let (face, edge, ink) = match (white, r.hovered()) {
-        (true, false) => (TEXT, WHITE_EDGE, INK),
-        (true, true) => (Color32::WHITE, WHITE_EDGE, INK),
-        (false, false) => (CAP, shade(CAP, 0.62), TEXT),
-        (false, true) => (CAP_HOVER, shade(CAP_HOVER, 0.62), TEXT),
-    };
-    let top = body(ui.painter(), rect, face, edge, r.is_pointer_button_down_on()).shrink2(vec2(18.0, 13.0));
+    let tone = if white { Tone::White } else { Tone::Grey };
+    let mood = Mood::follow(ui.ctx(), r.id.with(name), tone, r.hovered(), r.is_pointer_button_down_on());
+    let (face, edge, ink) = mood.colours();
+    let top = body(ui.painter(), rect, face, edge, mood.down).shrink2(vec2(18.0, 13.0));
     ui.painter().text(top.left_top(), egui::Align2::LEFT_TOP, name, strong(20.0), ink);
     let soft = ink.gamma_multiply(0.65);
     let g = fitted(ui.painter(), address, normal(13.5), soft, top.width());
