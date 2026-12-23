@@ -1,0 +1,30 @@
+name: Downloads
+
+# The app fetches two firmware files: its own from the release of its version and the factory's from CIDOO.
+# This runs that very code after every release. By hand it also tells whether CIDOO still has the file.
+on:
+  workflow_call:
+    inputs:
+      sha:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: The checksum of the firmware file in the release of this version
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  fetch:
+    runs-on: ubuntu-22.04
+    env:
+      FIDOO_FIRMWARE_SHA: ${{ inputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: test "${#FIDOO_FIRMWARE_SHA}" -eq 64
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked the_real_files_still_download_and_match -- --ignored
