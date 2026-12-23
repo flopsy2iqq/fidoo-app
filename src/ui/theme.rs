@@ -387,11 +387,16 @@ pub fn fitted(p: &Painter, text: &str, font: FontId, colour: Color32, width: f32
 /// The sign of the app: the white key with an F. `down` goes from 0 to 1.
 pub fn sign(ui: &mut Ui, side: f32, down: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(side * 0.92, side), Sense::hover());
-    let top = body(ui.painter(), rect, TEXT, WHITE_EDGE, down);
+    paint_sign(ui.painter(), rect, down);
+}
+
+/// The sign at any place, also as a small mark on things that need the Fidoo firmware.
+pub fn paint_sign(p: &Painter, rect: Rect, down: f32) {
+    let top = body(p, rect, TEXT, WHITE_EDGE, down);
     let k = top.width() / 164.0;
     let at = |x: f32, y: f32| pos2(top.left() + (34.0 + x) * k, top.top() + (34.0 + y) * k);
     for (a, b) in [((0.0, 0.0), (17.0, 76.0)), ((0.0, 0.0), (54.0, 15.0)), ((0.0, 32.0), (49.0, 47.0))] {
-        ui.painter().rect_filled(Rect::from_min_max(at(a.0, a.1), at(b.0, b.1)), 0, INK);
+        p.rect_filled(Rect::from_min_max(at(a.0, a.1), at(b.0, b.1)), 0, INK);
     }
 }
 

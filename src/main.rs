@@ -4,6 +4,7 @@ mod app;
 mod board;
 mod demo;
 mod draft;
+mod drawing;
 mod effects;
 mod engine;
 mod factory;
@@ -11,6 +12,7 @@ mod hid;
 mod i18n;
 mod keycodes;
 mod macros;
+mod stage;
 mod store;
 mod ui;
 mod via;
@@ -20,6 +22,7 @@ use app::{App, Page, Shot};
 use board::Board;
 use eframe::egui;
 use store::Store;
+use worker::Example;
 
 /// Everything still fits into a window of this size.
 const SMALLEST: [f32; 2] = [1080.0, 700.0];
@@ -27,7 +30,8 @@ const SMALLEST: [f32; 2] = [1080.0, 700.0];
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     let after = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str);
-    let demo = after("--demo").and_then(Board::by_id);
+    let fidoo = args.iter().any(|a| a == "--fidoo");
+    let demo = after("--demo").and_then(Board::by_id).map(|model| Example { model, fidoo });
     let shot = after("--shot").map(|file| Shot {
         file: file.into(),
         page: match after("--page") {
@@ -39,6 +43,9 @@ fn main() -> eframe::Result {
         },
         select: after("--select").and_then(|n| n.parse().ok()),
         ask: args.iter().any(|a| a == "--ask"),
+        effect: after("--effect").and_then(|n| n.parse().ok()),
+        lamp: after("--lamp").and_then(|n| n.parse().ok()),
+        paint: args.iter().any(|a| a == "--paint"),
         // By frame 110 every movement at the start is over.
         frame: after("--frame").and_then(|n| n.parse().ok()).unwrap_or(110),
     });

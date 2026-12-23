@@ -1,5 +1,8 @@
 //! The VIA raw HID protocol: 32-byte requests, 32-byte replies that echo the command.
+//! The Fidoo firmware adds a channel of its own to it, see `docs/PROTOCOL.md`.
 
+use crate::engine::Rgb;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -11,6 +14,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_millis(700);
 pub mod channel {
     pub const LAMP: u8 = 2;
     pub const BACKLIGHT: u8 = 3;
+    /// Only in the Fidoo firmware. Everybody else answers that there is no such channel.
+    pub const FIDOO: u8 = 0x46;
 }
 
 pub mod value {
@@ -18,6 +23,38 @@ pub mod value {
     pub const EFFECT: u8 = 2;
     pub const SPEED: u8 = 3;
     pub const COLOUR: u8 = 4;
+}
+
+/// Values of the Fidoo channel.
+pub mod extra {
+    pub const HELLO: u8 = 1;
+    pub const STATE: u8 = 2;
+    pub const SLEEP: u8 = 3;
+    pub const TEXT: u8 = 4;
+    pub const OWN: u8 = 5;
+    pub const PICTURE: u8 = 6;
+}
+
+/// What the Fidoo firmware tells about itself and the keyboard.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Fidoo {
+    /// `Board::fidoo` of the keyboard it was made for.
+    pub keyboard: u8,
+    /// How many modes of the keys and of the indicator, motions and drawings it knows.
+    pub modes: u8,
+    pub lamp_modes: u8,
+    pub motions: u8,
+    pub slots: u8,
+    /// Year after 2000, month and day of the build.
+    pub build: [u8; 3],
+    /// Percent.
+    pub battery: u8,
+    pub charging: bool,
+    /// 0 for the cable, 1 for the dongle, 2 to 4 for Bluetooth.
+    pub link: u8,
+    /// Minutes without a key press until the lights go out and until the keyboard sleeps, 0 for never.
+    pub dark: u8,
+    pub sleep: u8,
 }
 
 mod cmd {
@@ -159,6 +196,57 @@ impl Via {
 
     pub fn save_light(&mut self, channel: u8) -> Result<()> {
         self.ask(&[cmd::LIGHT_SAVE, channel], &[], 2).map(drop)
+    }
+
+    /// Asks whether the Fidoo firmware is in the keyboard. Any other one says that it does not know this channel.
+    pub fn hello(&mut self) -> Result<Fidoo> {
+        let r = self.ask(&[cmd::LIGHT_GET, channel::FIDOO, extra::HELLO], &[], 3)?;
+        let mut f = Fidoo {
+            keyboard: r[4],
+            modes: r[5],
+            lamp_modes: r[6],
+            motions: r[7],
+            slots: r[8],
+            build: [r[9], r[10], r[11]],
+            ..Default::default()
+        };
+        self.state(&mut f)?;
+        Ok(f)
+    }
+
+    /// Reads again what changes by itself: the charge, the connection and the times of sleep.
+    pub fn state(&mut self, f: &mut Fidoo) -> Result<()> {
+        let r = self.ask(&[cmd::LIGHT_GET, channel::FIDOO, extra::STATE], &[], 3)?;
+        (f.battery, f.charging, f.link, f.dark, f.sleep) = (r[3].min(100), r[4] != 0, r[5], r[7], r[8]);
+        Ok(())
+    }
+
+    /// Changes one of the settings that only the Fidoo firmware has.
+    pub fn set_extra(&mut self, id: u8, data: &[u8]) -> Result<()> {
+        self.ask(&[cmd::LIGHT_SET, channel::FIDOO, id], data, 3).map(drop)
+    }
+
+    pub fn set_text(&mut self, glyphs: &[u8]) -> Result<()> {
+        // An empty text is one empty part.
+        let parts: Vec<&[u8]> = if glyphs.is_empty() { vec![&[]] } else { glyphs.chunks(27).collect() };
+        for (n, part) in parts.into_iter().enumerate() {
+            let head = [n as u8 * 27, part.len() as u8];
+            self.set_extra(extra::TEXT, &[&head, part].concat())?;
+        }
+        Ok(())
+    }
+
+    /// Sends bytes of a drawing, starting at `offset` in its memory.
+    pub fn set_picture(&mut self, slot: u8, offset: usize, bytes: &[u8]) -> Result<()> {
+        for (n, part) in bytes.chunks(25).enumerate() {
+            let [lo, hi] = ((offset + n * 25) as u16).to_le_bytes();
+            self.set_extra(extra::PICTURE, &[&[slot, lo, hi, part.len() as u8], part].concat())?;
+        }
+        Ok(())
+    }
+
+    pub fn set_own(&mut self, colours: [Rgb; 3]) -> Result<()> {
+        self.set_extra(extra::OWN, colours.as_flattened())
     }
 
     pub fn macro_count(&mut self) -> Result<u8> {

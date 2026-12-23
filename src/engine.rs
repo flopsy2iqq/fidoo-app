@@ -138,6 +138,11 @@ impl Facts {
         text[..numbers.len()].copy_from_slice(&numbers);
         Facts { battery, charging: 0, caps: 0, lock: 0, link: 1, length: numbers.len() as u8, text }
     }
+
+    /// The running text as numbers of glyphs.
+    pub fn text(&self) -> &[u8] {
+        &self.text[..self.length as usize]
+    }
 }
 
 impl Default for Picture {
@@ -149,6 +154,11 @@ impl Default for Picture {
 impl Picture {
     pub fn get(&self, key: usize) -> Option<Rgb> {
         (self.painted[key / 8] >> (key % 8) & 1 == 1).then(|| self.keys[key])
+    }
+
+    /// The bytes as they lie in the memory of a keyboard with this many keys.
+    pub fn bytes(&self, keys: usize) -> Vec<u8> {
+        [self.motion, self.under].iter().chain(&self.painted).chain(self.keys[..keys].as_flattened()).copied().collect()
     }
 
     pub fn set(&mut self, key: usize, colour: Option<Rgb>) {
@@ -194,6 +204,12 @@ impl Player {
         }
     }
 
+    /// Lets time pass without looking.
+    pub fn skip(&mut self, grid: &Grid, facts: &Facts, look: Look, passed: u16) {
+        // SAFETY: as above, and until the next step nothing follows the pointers that C has kept.
+        unsafe { light_step(self.state.as_mut_ptr(), &grid.raw(), facts, look, passed) }
+    }
+
     pub fn press(&mut self, grid: &Grid, key: u8) {
         // SAFETY: as above.
         unsafe { light_press(self.state.as_mut_ptr(), &grid.raw(), key) }
@@ -209,7 +225,6 @@ impl Player {
 
 /// A running mode of the indicator.
 pub struct LampPlayer {
-    pub mode: u8,
     state: Box<[u64]>,
 }
 
@@ -219,7 +234,7 @@ impl LampPlayer {
         unsafe {
             let mut state = memory(light_lamp_state_size());
             light_lamp_start(state.as_mut_ptr(), mode, seed);
-            LampPlayer { mode, state }
+            LampPlayer { state }
         }
     }
 
@@ -259,10 +274,20 @@ impl Mode {
         tr(self.ru, self.en)
     }
 
-    /// Picture and colours of the mode at its best, for previews.
-    pub fn look(&self) -> Look {
+    /// Hue, saturation and speed at which the mode looks its best.
+    pub fn best(&self) -> [u8; 3] {
         let (hue, sat) = self.colour.unwrap_or((0, 255));
-        Look { hue, sat, val: 255, speed: 112 }
+        [hue, sat, 112]
+    }
+
+    /// Milliseconds after which the mode has something to show.
+    pub fn telling(&self) -> u32 {
+        match self.id {
+            "minute" => 37_000,
+            "nova" => 6_700,
+            "patrol" => 6_600,
+            _ => 5_300,
+        }
     }
 }
 

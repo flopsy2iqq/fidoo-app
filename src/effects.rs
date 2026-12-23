@@ -239,9 +239,39 @@ pub fn hsv(h: f32, s: f32, v: f32) -> [u8; 3] {
     [channel(5.0), channel(3.0), channel(1.0)]
 }
 
+/// Hue, saturation and value of a colour, all as bytes.
+pub fn to_hsv(c: [u8; 3]) -> [u8; 3] {
+    let [r, g, b] = c.map(f32::from);
+    let (top, low) = (r.max(g).max(b), r.min(g).min(b));
+    let span = top - low;
+    if span == 0.0 {
+        return [0, 0, top as u8];
+    }
+    let part = match top {
+        t if t == r => ((g - b) / span).rem_euclid(6.0),
+        t if t == g => (b - r) / span + 2.0,
+        _ => (r - g) / span + 4.0,
+    };
+    [(part / 6.0 * 256.0).round() as u32 as u8, (span / top * 255.0).round() as u8, top as u8]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_colour_comes_back_from_its_parts() {
+        for r in (0..=255).step_by(51) {
+            for g in (0..=255).step_by(51) {
+                for b in (0..=255).step_by(51) {
+                    let [h, s, v] = to_hsv([r, g, b]);
+                    let back = hsv(h as f32, s as f32, v as f32 / 255.0);
+                    let far = back.iter().zip([r, g, b]).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+                    assert!(far <= 4, "{:?} became {back:?}", [r, g, b]);
+                }
+            }
+        }
+    }
 
     #[test]
     fn main_colours_are_right() {

@@ -4,19 +4,38 @@ use crate::board::{Board, Model};
 use crate::demo::DemoKeyboard;
 use crate::draft::{Light, Place, Snapshot, Spot};
 use crate::hid::{Finder, Found};
+use crate::engine::Rgb;
 use crate::store::{Store, now};
-use crate::via::{Error, Result, Via, channel, value};
+use crate::via::{Error, Fidoo, Result, Via, channel, extra, value};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel as pipe};
 use std::time::Duration;
 
 const LOOK_EVERY: Duration = Duration::from_millis(1200);
 const OLDEST_PROTOCOL: u16 = 11;
+/// The charge is asked for in every this many quiet looks.
+const LOOKS_PER_STATE: u32 = 25;
+
+/// A keyboard made of memory to try the app with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Example {
+    pub model: Model,
+    /// With the Fidoo firmware in it.
+    pub fidoo: bool,
+}
 
 pub enum Order {
     /// Writes exactly these keys, after a backup.
     Write { keys: Vec<(Place, u16)>, macros: Option<Vec<u8>> },
     Light { channel: u8, light: Light },
     SaveLight(u8),
+    /// The bytes of a drawing as they lie in the memory of the keyboard.
+    Picture { slot: u8, bytes: Vec<u8> },
+    /// Minutes until the lights go out and until the keyboard sleeps.
+    Sleep { dark: u8, sleep: u8 },
+    /// Glyph numbers of the running text.
+    Text(Vec<u8>),
+    /// The user's three colours of the indicator.
+    Own([Rgb; 3]),
     /// Saves a backup of what is in the keyboard now.
     Backup,
 }
@@ -37,7 +56,12 @@ pub enum Trouble {
 pub enum Event {
     Nothing,
     Dongle,
-    Connected(Box<Snapshot>),
+    /// `radio` means that it answers through the dongle.
+    Connected { snapshot: Box<Snapshot>, radio: bool },
+    /// The charge and the like have changed.
+    State(Fidoo),
+    /// The keyboard is behind the dongle but does not answer: it sleeps.
+    Asleep,
     /// Fresh content after a write.
     Written(Box<Snapshot>),
     BackedUp,
@@ -49,7 +73,7 @@ pub struct Worker {
     pub events: Receiver<Event>,
 }
 
-pub fn start(demo: Option<Model>, store: Store, wake: impl Fn() + Send + 'static) -> Worker {
+pub fn start(demo: Option<Example>, store: Store, wake: impl Fn() + Send + 'static) -> Worker {
     let (orders, order_queue) = pipe();
     let (event_sink, events) = pipe();
     let tell = move |e| {
@@ -58,16 +82,17 @@ pub fn start(demo: Option<Model>, store: Store, wake: impl Fn() + Send + 'static
         sent
     };
     std::thread::spawn(move || match demo {
-        Some(model) => {
-            let via = Via::new(Box::new(DemoKeyboard::new(model)));
-            serve(&mut Session { via, board: Board::new(model), store }, &order_queue, &tell, || true);
+        Some(Example { model, fidoo }) => {
+            let keyboard = DemoKeyboard::new(model);
+            let link = Box::new(if fidoo { keyboard.with_fidoo() } else { keyboard });
+            serve(&mut Session::new(Via::new(link), Board::new(model), store), &order_queue, &tell, || true);
         }
         None => watch(store, &order_queue, &tell),
     });
     Worker { orders, events }
 }
 
-/// Waits for a keyboard, serves it until the cable is pulled, waits again.
+/// Waits for a keyboard, serves it until it is gone, waits again.
 fn watch(store: Store, orders: &Receiver<Order>, tell: &dyn Fn(Event) -> bool) {
     let mut finder = match Finder::new() {
         Ok(f) => f,
@@ -79,29 +104,39 @@ fn watch(store: Store, orders: &Receiver<Order>, tell: &dyn Fn(Event) -> bool) {
     let mut last = None;
     loop {
         let found = finder.look().unwrap_or(Found::Nothing);
-        if last.as_ref() != Some(&found) {
-            let going = match &found {
-                Found::Nothing => tell(Event::Nothing),
-                Found::Dongle => tell(Event::Dongle),
-                Found::Cable { model, path } => match finder.open(path) {
-                    Ok(link) => {
-                        let via = Via::new(Box::new(link));
-                        let mut s = Session { via, board: Board::new(*model), store: store.clone() };
-                        if !serve(&mut s, orders, tell, || finder.look().is_ok_and(|f| f == found)) {
-                            return;
-                        }
-                        // The same keyboard may be back already, and it needs a new session.
-                        last = None;
-                        continue;
-                    }
-                    Err(e) => tell(Event::Trouble(Trouble::NoAccess(e.to_string()))),
-                },
-            };
-            if !going {
+        let news = last.as_ref() != Some(&found);
+        let mut event = None;
+        let session = match &found {
+            Found::Nothing => {
+                event = Some(Event::Nothing);
+                None
+            }
+            Found::Dongle { path } => {
+                event = Some(Event::Dongle);
+                // The keyboard may wake up at any time, so this door is tried again and again.
+                path.as_ref().and_then(|p| finder.open(p).ok()).and_then(|link| Session::by_radio(Via::new(Box::new(link)), &store))
+            }
+            Found::Cable { model, path } if news => match finder.open(path) {
+                Ok(link) => Some(Session::new(Via::new(Box::new(link)), Board::new(*model), store.clone())),
+                Err(e) => {
+                    event = Some(Event::Trouble(Trouble::NoAccess(e.to_string())));
+                    None
+                }
+            },
+            Found::Cable { .. } => None,
+        };
+        if let Some(mut s) = session {
+            if !serve(&mut s, orders, tell, || finder.look().is_ok_and(|f| f == found)) {
                 return;
             }
-            last = Some(found);
+            // The same keyboard may be back already, and it needs a new session.
+            last = None;
+            continue;
         }
+        if news && event.is_some_and(|e| !tell(e)) {
+            return;
+        }
+        last = Some(found);
         // Orders without a keyboard have nowhere to go.
         match orders.recv_timeout(LOOK_EVERY) {
             Ok(_) | Err(RecvTimeoutError::Timeout) => {}
@@ -114,6 +149,13 @@ struct Session {
     via: Via,
     board: Board,
     store: Store,
+    /// The link goes through the dongle, so silence means sleep and not a pulled cable.
+    radio: bool,
+    fidoo: Option<Fidoo>,
+    /// Lights of the keys and of the indicator as the keyboard has them, to send only what changes.
+    lights: [Option<Light>; 2],
+    /// The drawing sent last and its place.
+    picture: Option<(u8, Vec<u8>)>,
 }
 
 /// Returns false once the window is closed, true once the keyboard is gone.
@@ -124,7 +166,10 @@ fn serve(
     mut present: impl FnMut() -> bool,
 ) -> bool {
     let mut held: Option<Order> = None;
-    let (mut known, mut told) = (false, false);
+    // What a sleeping keyboard has not heard.
+    let mut missed: Option<Order> = None;
+    let (mut known, mut told, mut asleep) = (false, false, false);
+    let mut looks = 0;
     loop {
         if !known {
             // A keyboard that has just been plugged in may need a moment, so a failed read is repeated.
@@ -132,7 +177,7 @@ fn serve(
                 Ok(snapshot) => {
                     known = true;
                     s.keep_original(&snapshot);
-                    Some(Event::Connected(Box::new(snapshot)))
+                    Some(Event::Connected { snapshot: Box::new(snapshot), radio: s.radio })
                 }
                 Err(t) => (!std::mem::replace(&mut told, true)).then_some(Event::Trouble(t)),
             };
@@ -145,42 +190,100 @@ fn serve(
             None => match orders.recv_timeout(LOOK_EVERY) {
                 Ok(o) => o,
                 Err(RecvTimeoutError::Disconnected) => return false,
-                Err(RecvTimeoutError::Timeout) if present() => continue,
-                Err(RecvTimeoutError::Timeout) => return true,
+                Err(RecvTimeoutError::Timeout) if !present() => return true,
+                Err(RecvTimeoutError::Timeout) => {
+                    looks += 1;
+                    if !known || !asleep && looks % LOOKS_PER_STATE != 0 {
+                        continue;
+                    }
+                    let event = match s.state() {
+                        Ok(state) => {
+                            held = missed.take();
+                            // An answer also says that it is awake again.
+                            state.filter(|f| f.1 || std::mem::take(&mut asleep)).map(|f| Event::State(f.0))
+                        }
+                        Err(Error::Silent) if s.radio => (!std::mem::replace(&mut asleep, true)).then_some(Event::Asleep),
+                        Err(_) => None,
+                    };
+                    if event.is_some_and(|e| !tell(e)) {
+                        return false;
+                    }
+                    continue;
+                }
             },
         };
-        let outcome = match order {
-            Order::Write { keys, macros } => {
-                s.write(&keys, macros.as_deref()).map(|fresh| Some(Event::Written(Box::new(fresh))))
+        let order = newest(order, orders, &mut held);
+        let event = match s.obey(&order) {
+            Err(Trouble::Link(Error::Silent)) if s.radio && !matches!(order, Order::Write { .. } | Order::Backup) => {
+                missed = Some(order);
+                (!std::mem::replace(&mut asleep, true)).then_some(Event::Asleep)
             }
-            Order::Backup => s.back_up().map(|_| Some(Event::BackedUp)),
-            Order::SaveLight(ch) => s.via.save_light(ch).map(|_| None).map_err(Trouble::Link),
-            Order::Light { channel, mut light } => {
-                // A dragged slider sends many values. Only the newest one matters.
-                while let Ok(next) = orders.try_recv() {
-                    match next {
-                        Order::Light { channel: c, light: l } if c == channel => light = l,
-                        other => {
-                            held = Some(other);
-                            break;
-                        }
-                    }
-                }
-                s.set_light(channel, light).map(|_| None).map_err(Trouble::Link)
-            }
+            Err(t) => Some(Event::Trouble(t)),
+            Ok(event) => event,
         };
-        let event = outcome.unwrap_or_else(|t| Some(Event::Trouble(t)));
-        if let Some(e) = event
-            && !tell(e)
-        {
+        if event.is_some_and(|e| !tell(e)) {
             return false;
         }
     }
 }
 
+/// A dragged slider or brush sends many orders of the same kind. Only the last one matters.
+fn newest(mut order: Order, orders: &Receiver<Order>, held: &mut Option<Order>) -> Order {
+    while let Ok(next) = orders.try_recv() {
+        let same = match (&order, &next) {
+            (Order::Light { channel: a, .. }, Order::Light { channel: b, .. }) => a == b,
+            (Order::Picture { slot: a, .. }, Order::Picture { slot: b, .. }) => a == b,
+            (Order::Sleep { .. }, Order::Sleep { .. }) | (Order::Text(_), Order::Text(_)) => true,
+            (Order::Own(_), Order::Own(_)) => true,
+            _ => false,
+        };
+        if !same {
+            *held = Some(next);
+            break;
+        }
+        order = next;
+    }
+    order
+}
+
 type Outcome<T> = std::result::Result<T, Trouble>;
 
 impl Session {
+    fn new(via: Via, board: Board, store: Store) -> Session {
+        Session { via, board, store, radio: false, fidoo: None, lights: [None; 2], picture: None }
+    }
+
+    /// Asks behind the dongle. Only the Fidoo firmware answers there, and only while the keyboard is awake.
+    fn by_radio(mut via: Via, store: &Store) -> Option<Session> {
+        let model = Board::by_fidoo(via.hello().ok()?.keyboard)?;
+        Some(Session { radio: true, ..Session::new(via, Board::new(model), store.clone()) })
+    }
+
+    fn obey(&mut self, order: &Order) -> Outcome<Option<Event>> {
+        let done = match order {
+            Order::Write { keys, macros } => {
+                let fresh = self.write(keys, macros.as_deref())?;
+                return Ok(Some(Event::Written(Box::new(fresh))));
+            }
+            Order::Backup => return self.back_up().map(|_| Some(Event::BackedUp)),
+            Order::SaveLight(ch) => self.via.save_light(*ch),
+            Order::Light { channel, light } => self.set_light(*channel, *light),
+            Order::Picture { slot, bytes } => self.set_picture(*slot, bytes),
+            Order::Sleep { dark, sleep } => self.via.set_extra(extra::SLEEP, &[*dark, *sleep]),
+            Order::Text(glyphs) => self.via.set_text(glyphs),
+            Order::Own(colours) => self.via.set_own(*colours),
+        };
+        done.map(|()| None).map_err(Trouble::Link)
+    }
+
+    /// What the Fidoo firmware says about itself now, and whether that is news.
+    fn state(&mut self) -> Result<Option<(Fidoo, bool)>> {
+        let Some(mut now) = self.fidoo else { return Ok(None) };
+        self.via.state(&mut now)?;
+        let news = self.fidoo.replace(now) != Some(now);
+        Ok(Some((now, news)))
+    }
+
     fn read(&mut self) -> Outcome<Snapshot> {
         let protocol = self.via.version().map_err(Trouble::Link)?;
         if protocol < OLDEST_PROTOCOL {
@@ -190,6 +293,11 @@ impl Session {
     }
 
     fn read_all(&mut self, protocol: u16) -> Result<Snapshot> {
+        self.fidoo = match self.via.hello() {
+            // Old firmware may keep quiet about things it does not know.
+            Err(Error::Silent) if !self.radio => None,
+            hello => optional(hello)?,
+        };
         let layers = self.via.layer_count()?;
         let knobs = match self.board.knob {
             Some(_) => {
@@ -208,25 +316,50 @@ impl Session {
             lamp: if self.board.lamp.is_some() { optional(self.light(channel::LAMP))? } else { None },
             macros: optional(self.via.read_macros())?.unwrap_or_default(),
             macro_count: optional(self.via.macro_count())?.unwrap_or(0),
+            fidoo: self.fidoo,
         })
     }
 
     fn light(&mut self, ch: u8) -> Result<Light> {
         let [hue, sat] = self.via.light(ch, value::COLOUR)?;
-        Ok(Light {
+        let light = Light {
             brightness: self.via.light(ch, value::BRIGHTNESS)?[0],
             effect: self.via.light(ch, value::EFFECT)?[0],
             speed: self.via.light(ch, value::SPEED)?[0],
             hue,
             sat,
-        })
+        };
+        self.lights[(ch == channel::LAMP) as usize] = Some(light);
+        Ok(light)
     }
 
     fn set_light(&mut self, ch: u8, l: Light) -> Result<()> {
-        self.via.set_light(ch, value::EFFECT, [l.effect, 0])?;
-        self.via.set_light(ch, value::BRIGHTNESS, [l.brightness, 0])?;
-        self.via.set_light(ch, value::SPEED, [l.speed, 0])?;
-        self.via.set_light(ch, value::COLOUR, [l.hue, l.sat])
+        // Until all of it has arrived, nothing is known for sure.
+        let was = self.lights[(ch == channel::LAMP) as usize].take();
+        let mut put = |id, data: [u8; 2], same: fn(&Light, &Light) -> bool| match was {
+            Some(w) if same(&w, &l) => Ok(()),
+            _ => self.via.set_light(ch, id, data),
+        };
+        put(value::EFFECT, [l.effect, 0], |a, b| a.effect == b.effect)?;
+        put(value::BRIGHTNESS, [l.brightness, 0], |a, b| a.brightness == b.brightness)?;
+        put(value::SPEED, [l.speed, 0], |a, b| a.speed == b.speed)?;
+        put(value::COLOUR, [l.hue, l.sat], |a, b| (a.hue, a.sat) == (b.hue, b.sat))?;
+        self.lights[(ch == channel::LAMP) as usize] = Some(l);
+        Ok(())
+    }
+
+    /// Sends the parts of the drawing that the keyboard does not have yet.
+    fn set_picture(&mut self, slot: u8, bytes: &[u8]) -> Result<()> {
+        const PART: usize = 25;
+        let was = self.picture.take().filter(|(s, b)| *s == slot && b.len() == bytes.len()).map(|(_, b)| b);
+        for (n, part) in bytes.chunks(PART).enumerate() {
+            let at = n * PART;
+            if was.as_ref().is_none_or(|w| w[at..at + part.len()] != *part) {
+                self.via.set_picture(slot, at, part)?;
+            }
+        }
+        self.picture = Some((slot, bytes.to_vec()));
+        Ok(())
     }
 
     /// The very first keymap seen is saved at once, so there is always a way back to it.
@@ -292,7 +425,7 @@ mod tests {
     fn session(model: Model, name: &str) -> (Session, DemoKeyboard) {
         let demo = DemoKeyboard::new(model);
         let via = Via::new(Box::new(demo.clone()));
-        (Session { via, board: Board::new(model), store: temporary(name) }, demo)
+        (Session::new(via, Board::new(model), temporary(name)), demo)
     }
 
     #[test]
@@ -361,6 +494,24 @@ mod tests {
         assert_eq!(s.store.backups("qk61-v2").len(), 2);
     }
 
+    #[test]
+    fn a_brush_stroke_sends_only_what_it_changed() {
+        let demo = DemoKeyboard::new(Model::Qk61V2).with_fidoo();
+        let mut s = Session::new(Via::new(Box::new(demo.clone())), Board::new(Model::Qk61V2), temporary("stroke"));
+        assert_eq!(s.read().unwrap().fidoo.map(|f| f.battery), Some(78));
+        let mut bytes = vec![7u8; 196];
+        s.set_picture(2, &bytes).unwrap();
+        // Another program changes the first part, and the stroke touches only the last one.
+        demo.memory.lock().unwrap().pictures[2][0] = 99;
+        bytes[190] = 1;
+        s.set_picture(2, &bytes).unwrap();
+        let first = demo.memory.lock().unwrap().pictures[2][..196].to_vec();
+        assert_eq!((first[0], first[190]), (99, 1));
+        // Another place in the memory gets all of it.
+        s.set_picture(3, &bytes).unwrap();
+        assert_eq!(demo.memory.lock().unwrap().pictures[3][..196], bytes[..]);
+    }
+
     /// Reads the keyboard on the cable twice and saves a copy. Sends no command that changes anything.
     /// `FIDOO_COPY=<folder> cargo test the_real_keyboard -- --ignored --nocapture`
     #[test]
@@ -370,7 +521,7 @@ mod tests {
         let Found::Cable { model, path } = finder.look().unwrap() else { panic!("no keyboard on the cable") };
         let via = Via::new(Box::new(finder.open(&path).unwrap()));
         let store = std::env::var_os("FIDOO_COPY").map_or_else(|| temporary("real"), |d| Store::at(d.into()));
-        let mut s = Session { via, board: Board::new(model), store };
+        let mut s = Session::new(via, Board::new(model), store);
         let start = std::time::Instant::now();
         let first = s.read().unwrap();
         println!("{} read in {:?}", s.board.name, start.elapsed());

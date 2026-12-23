@@ -12,8 +12,8 @@ const VIA_USAGE: (u16, u16) = (0xFF60, 0x61);
 #[derive(Clone, PartialEq, Debug)]
 pub enum Found {
     Nothing,
-    /// Only the 2.4 GHz receiver. It carries key presses but no settings.
-    Dongle,
+    /// Only the 2.4 GHz receiver. Settings pass through it if the keyboard has the Fidoo firmware.
+    Dongle { path: Option<CString> },
     Cable { model: Model, path: CString },
 }
 
@@ -37,9 +37,12 @@ impl Finder {
         let mut found = Found::Nothing;
         for d in self.api.device_list() {
             let id = (d.vendor_id(), d.product_id());
+            let via = (d.usage_page(), d.usage()) == VIA_USAGE;
             if id == DONGLE {
-                found = Found::Dongle;
-            } else if (d.usage_page(), d.usage()) == VIA_USAGE
+                if via || found == Found::Nothing {
+                    found = Found::Dongle { path: via.then(|| d.path().to_owned()) };
+                }
+            } else if via
                 && let Some(model) = Board::by_usb_id(id.0, id.1)
             {
                 return Ok(Found::Cable { model, path: d.path().to_owned() });

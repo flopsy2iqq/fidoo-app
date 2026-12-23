@@ -1,7 +1,10 @@
 //! Files the app keeps: backups, the last seen keyboard, unfinished edits and settings.
 
 use crate::draft::{Edits, Snapshot};
+use crate::drawing::{Drawing, SLOTS};
+use crate::engine::Rgb;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -15,6 +18,12 @@ pub struct Settings {
     pub new_firmware: bool,
     /// Nothing moves on the screen.
     pub calm: bool,
+    /// Hue, saturation and speed of every light mode the user has changed, by its id.
+    pub looks: BTreeMap<String, [u8; 3]>,
+    /// The running text and the message in Morse code.
+    pub text: Option<String>,
+    /// The three colours of the indicator, from top to bottom.
+    pub own: Option<[Rgb; 3]>,
 }
 
 #[derive(Clone)]
@@ -61,6 +70,22 @@ impl Store {
 
     pub fn save_edits(&self, keyboard: &str, e: &Edits) -> io::Result<()> {
         write(&self.dir.join(format!("{keyboard}-edits.json")), e)
+    }
+
+    /// The drawings of a keyboard. An empty place is a free place in its memory.
+    pub fn drawings(&self, keyboard: &str) -> Vec<Option<Drawing>> {
+        let path = self.dir.join(format!("{keyboard}-drawings.json"));
+        let mut list: Vec<Option<Drawing>> = read(&path).unwrap_or_else(|_| {
+            // A damaged file is put aside, so that the next drawing does not replace it. A missing one cannot be.
+            let _ = fs::rename(&path, path.with_extension("broken"));
+            vec![]
+        });
+        list.resize(SLOTS, None);
+        list
+    }
+
+    pub fn save_drawings(&self, keyboard: &str, list: &[Option<Drawing>]) -> io::Result<()> {
+        write(&self.dir.join(format!("{keyboard}-drawings.json")), &list)
     }
 
     pub fn dir(&self) -> &Path {

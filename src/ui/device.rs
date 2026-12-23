@@ -49,7 +49,10 @@ impl App {
             section(ui, work.board.name, |ui| self.connection(ui, work));
             section(ui, tr("Копии раскладки", "Keymap copies"), |ui| self.copies(ui, work));
             section(ui, tr("Заряд", "Battery"), |ui| charge(ui, work));
-            section(ui, tr("Сон", "Sleep"), |ui| sleep(ui, work));
+            section(ui, tr("Сон", "Sleep"), |ui| self.sleep(ui, work));
+            if work.board.fidoo.is_some() {
+                section(ui, tr("Прошивка Fidoo", "Fidoo firmware"), |ui| own_firmware(ui, work));
+            }
             section(ui, tr("Заводская прошивка", "Factory firmware"), |ui| self.rollback(ui, work));
         });
     }
@@ -57,6 +60,14 @@ impl App {
     fn connection(&mut self, ui: &mut Ui, work: &Work) {
         ui.label(match self.link {
             Link::Cable => tr("Подключена кабелем. Настройки можно менять.", "Connected by cable. Settings can be changed."),
+            Link::Radio => tr(
+                "Отвечает через донгл. Настройки можно менять без кабеля.",
+                "Answers over the dongle. Settings can be changed without a cable.",
+            ),
+            Link::Dongle if work.draft.base().fidoo.is_some() => tr(
+                "Клавиатура спит. Нажмите на ней любую клавишу, и связь вернётся.",
+                "The keyboard is asleep. Press any key on it to bring it back.",
+            ),
             Link::Dongle => tr(
                 "Работает через донгл. Он передаёт только нажатия, поэтому правки ждут в черновике до кабеля.",
                 "Works over the dongle. It carries key presses only, so edits wait in the draft for the cable.",
@@ -67,7 +78,7 @@ impl App {
             ),
         });
         muted(ui, format!("{} {}", tr("Прочитана", "Read on"), short(&work.draft.base().date)));
-        if work.board.vendor_keys.len() > 1 {
+        if work.board.vendor_keys.len() > 1 && work.draft.base().fidoo.is_none() {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
@@ -94,7 +105,7 @@ impl App {
         ));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let wired = self.link == Link::Cable;
+            let wired = self.link.works();
             let save = |ui: &mut Ui| quiet(ui, tr("Сохранить копию", "Save a copy"));
             if ui.add_enabled_ui(wired, save).inner.clicked() {
                 self.order(Order::Backup);
@@ -153,6 +164,34 @@ impl App {
         match store::write(&path, &file) {
             Ok(()) => self.say(tr("Файл сохранён", "File saved"), false),
             Err(e) => self.say(&e.to_string(), true),
+        }
+    }
+
+    fn sleep(&mut self, ui: &mut Ui, work: &mut Work) {
+        let Some(mut now) = work.draft.base().fidoo else {
+            ui.label(tr(
+                "Без кабеля клавиатура засыпает через несколько минут, будит её любая клавиша. Менять это время с компьютера заводская прошивка не даёт.",
+                "Without a cable the keyboard falls asleep after a few minutes and any key wakes it. The factory firmware does not let a computer change that time.",
+            ));
+            for key in [Vendor::Sleep1, Vendor::Sleep2].into_iter().filter(|k| work.has(*k)) {
+                whereabouts(ui, work, key);
+            }
+            return;
+        };
+        let before = now;
+        ui.label(tr("Гасить подсветку", "Turn the lights off"));
+        minutes(ui, &mut now.dark);
+        ui.add_space(6.0);
+        ui.label(tr("Засыпать", "Fall asleep"));
+        minutes(ui, &mut now.sleep);
+        ui.add_space(2.0);
+        muted(ui, tr(
+            "Минуты без нажатий, пока клавиатура работает от батареи. По кабелю она не спит. Чем дольше горит подсветка, тем быстрее садится батарея.",
+            "Minutes without a key press while the keyboard runs on its battery. On the cable it does not sleep. The longer the lights stay on, the sooner the battery is empty.",
+        ));
+        if now != before {
+            work.draft.refresh(now);
+            self.send_extra(work, Order::Sleep { dark: now.dark, sleep: now.sleep });
         }
     }
 
@@ -248,8 +287,45 @@ fn whereabouts(ui: &mut Ui, work: &Work, key: Vendor) {
     muted(ui, text);
 }
 
+/// How long to wait. Zero means for ever.
+fn minutes(ui: &mut Ui, time: &mut u8) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+        for m in [1, 2, 3, 5, 10, 15, 30, 60, 0] {
+            let name = match m {
+                0 => tr("Никогда", "Never").into(),
+                _ => format!("{m} {}", tr("мин", "min")),
+            };
+            if toggle(ui, &name, *time == m).clicked() {
+                *time = m;
+            }
+        }
+    });
+}
+
+/// What the light engine and the firmware of this project add to the keyboard.
+fn own_firmware(ui: &mut Ui, work: &Work) {
+    if let Some(f) = work.draft.base().fidoo {
+        let [year, month, day] = f.build;
+        ui.label(format!("{} 20{year:02}-{month:02}-{day:02}", tr("Стоит сборка от", "Installed, built on")));
+        return;
+    }
+    ui.label(tr(
+        "Замена заводской прошивки: десятки новых режимов, рисунки по клавишам, свой индикатор, заряд в процентах, время сна и настройка через донгл без кабеля.",
+        "A replacement for the factory firmware: dozens of new modes, drawings key by key, an indicator of your own, the charge in percent, sleep times and settings over the dongle without a cable.",
+    ));
+    muted(ui, tr(
+        "Она ещё в работе. На настоящей клавиатуре её никто не запускал, поэтому программа пока не предлагает её ставить.",
+        "It is still being made. Nobody has run it on a real keyboard yet, so the app does not offer to install it.",
+    ));
+}
+
 fn charge(ui: &mut Ui, work: &Work) {
-    if work.has(Vendor::Battery) {
+    if let Some(f) = work.draft.base().fidoo {
+        let state = if f.charging { tr("заряжается", "charging") } else { tr("от батареи", "on battery") };
+        ui.label(RichText::new(format!("{}%", f.battery)).font(strong(20.0)));
+        muted(ui, state);
+    } else if work.has(Vendor::Battery) {
         ui.label(tr(
             "Компьютеру заводская прошивка заряд не сообщает. Его показывает сама клавиатура, подсвечивая клавиши.",
             "The factory firmware does not tell the computer the charge. The keyboard shows it itself on the key lights.",
@@ -257,15 +333,5 @@ fn charge(ui: &mut Ui, work: &Work) {
         whereabouts(ui, work, Vendor::Battery);
     } else {
         ui.label(tr("Прошивка этой клавиатуры не сообщает заряд.", "This firmware does not report the charge."));
-    }
-}
-
-fn sleep(ui: &mut Ui, work: &Work) {
-    ui.label(tr(
-        "Без кабеля клавиатура засыпает через несколько минут, будит её любая клавиша. Менять это время с компьютера заводская прошивка не даёт.",
-        "Without a cable the keyboard falls asleep after a few minutes and any key wakes it. The factory firmware does not let a computer change that time.",
-    ));
-    for key in [Vendor::Sleep1, Vendor::Sleep2].into_iter().filter(|k| work.has(*k)) {
-        whereabouts(ui, work, key);
     }
 }

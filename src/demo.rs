@@ -2,7 +2,8 @@
 //! `fidoo --demo` and the tests, so nothing has to be tried out on somebody's keyboard first.
 
 use crate::board::{Board, Model};
-use crate::via::{PACKET, Result, Transport};
+use crate::engine::{LAMP_MODES, MODES, MOTIONS};
+use crate::via::{Fidoo, PACKET, Result, Transport, channel, extra};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,6 +16,11 @@ pub struct Memory {
     pub macros: Vec<u8>,
     pub writes: usize,
     pub version: u16,
+    /// Present when the keyboard plays the Fidoo firmware.
+    pub fidoo: Option<Fidoo>,
+    pub pictures: Vec<Vec<u8>>,
+    pub text: Vec<u8>,
+    pub own: Vec<u8>,
 }
 
 #[derive(Clone)]
@@ -43,8 +49,63 @@ impl DemoKeyboard {
             macros: example_macros(),
             writes: 0,
             version: 12,
+            fidoo: None,
+            pictures: vec![vec![0; 300]; crate::drawing::SLOTS],
+            text: vec![],
+            own: vec![],
         };
         DemoKeyboard { memory: Arc::new(Mutex::new(memory)), replies: VecDeque::new() }
+    }
+
+    /// The same keyboard with the Fidoo firmware in it.
+    pub fn with_fidoo(self) -> Self {
+        let mut m = self.memory.lock().unwrap();
+        m.fidoo = Some(Fidoo {
+            modes: MODES.len() as u8,
+            lamp_modes: LAMP_MODES.len() as u8,
+            motions: MOTIONS.len() as u8,
+            slots: m.pictures.len() as u8,
+            build: [26, 12, 23],
+            battery: 78,
+            dark: 3,
+            sleep: 10,
+            ..Default::default()
+        });
+        drop(m);
+        self
+    }
+}
+
+impl Memory {
+    fn set_extra(&mut self, id: u8, d: &[u8]) -> bool {
+        let Some(f) = &mut self.fidoo else { return false };
+        match id {
+            extra::SLEEP => (f.dark, f.sleep) = (d[0], d[1]),
+            extra::TEXT => {
+                self.text.truncate(d[0] as usize);
+                self.text.extend_from_slice(&d[2..2 + d[1] as usize]);
+            }
+            extra::OWN => self.own = d[..9].to_vec(),
+            extra::PICTURE => {
+                let (at, n) = (u16::from_le_bytes([d[1], d[2]]) as usize, d[3] as usize);
+                self.pictures[d[0] as usize][at..at + n].copy_from_slice(&d[4..4 + n]);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn extra(&self, id: u8, out: &mut [u8]) -> bool {
+        let Some(f) = self.fidoo else { return false };
+        match id {
+            // The number of the keyboard is not checked over the cable.
+            extra::HELLO => out[..9].copy_from_slice(&[
+                1, 1, f.modes, f.lamp_modes, f.motions, f.slots, f.build[0], f.build[1], f.build[2],
+            ]),
+            extra::STATE => out[..6].copy_from_slice(&[f.battery, f.charging as u8, f.link, 0, f.dark, f.sleep]),
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -76,6 +137,16 @@ impl Transport for DemoKeyboard {
                 let cell = p[2] as usize * m.cols as usize + p[3] as usize;
                 m.layers[p[1] as usize][cell] = u16::from_be_bytes([p[4], p[5]]);
                 m.writes += 1;
+            }
+            0x07 if p[1] == channel::FIDOO => {
+                if !m.set_extra(p[2], &p[3..]) {
+                    r[0] = 0xFF;
+                }
+            }
+            0x08 if p[1] == channel::FIDOO => {
+                if !m.extra(p[2], &mut r[3..]) {
+                    r[0] = 0xFF;
+                }
             }
             0x07 => match at(p[1], p[2]) {
                 Some(i) => m.light[i] = [p[3], p[4]],
@@ -168,5 +239,26 @@ mod tests {
     fn unknown_channels_are_reported_as_unsupported() {
         let (mut v, _demo) = via(Model::Qk75);
         assert_eq!(v.light(0x10, 1), Err(Error::Unsupported));
+        assert_eq!(v.hello(), Err(Error::Unsupported));
+    }
+
+    #[test]
+    fn the_fidoo_firmware_takes_drawings_and_text_in_parts() {
+        let demo = DemoKeyboard::new(Model::Qk61V2).with_fidoo();
+        let mut v = Via::new(Box::new(demo.clone()));
+        let hello = v.hello().unwrap();
+        assert_eq!((hello.modes as usize, hello.battery, hello.sleep), (MODES.len(), 78, 10));
+        let picture: Vec<u8> = (0..196).map(|n| n as u8 ^ 0x5A).collect();
+        v.set_picture(3, 0, &picture).unwrap();
+        v.set_picture(3, 100, &[1, 2, 3]).unwrap();
+        let text: Vec<u8> = (1..=32).collect();
+        v.set_text(&text).unwrap();
+        let m = demo.memory.lock().unwrap();
+        assert_eq!(m.pictures[3][..100], picture[..100]);
+        assert_eq!((&m.pictures[3][100..103], &m.pictures[3][103..196]), (&[1u8, 2, 3][..], &picture[103..]));
+        assert_eq!(m.text, text);
+        drop(m);
+        v.set_text(&[]).unwrap();
+        assert!(demo.memory.lock().unwrap().text.is_empty());
     }
 }

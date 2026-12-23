@@ -1,5 +1,6 @@
 pub mod about;
 pub mod device;
+pub mod easel;
 pub mod keyboard;
 pub mod keys;
 pub mod light;

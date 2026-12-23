@@ -4,7 +4,9 @@ use crate::app::{App, Page};
 use crate::board::{Board, Model};
 use crate::draft::{Place, Spot};
 use crate::keycodes::{ALT, Action, CTRL, Codec, RIGHT, SHIFT};
+use crate::stage::Source;
 use crate::store::{Store, temporary};
+use crate::worker::Example;
 use eframe::egui::{Event, Modifiers, PointerButton, Pos2, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::time::{Duration, Instant};
@@ -12,12 +14,16 @@ use std::time::{Duration, Instant};
 type Window = Harness<'static, Option<App>>;
 
 fn open(model: Model, name: &str) -> (Window, Store) {
+    open_with(Example { model, fidoo: false }, name)
+}
+
+fn open_with(example: Example, name: &str) -> (Window, Store) {
     let store = temporary(name);
     let for_app = store.clone();
     let mut w = Harness::builder().with_size([1160.0, 820.0]).build_ui_state(
         move |ui, state: &mut Option<App>| match state {
             // Fonts chosen here work from the next frame on.
-            None => *state = Some(App::new(ui.ctx(), for_app.clone(), Some(model), None)),
+            None => *state = Some(App::new(ui.ctx(), for_app.clone(), Some(example), None)),
             Some(app) => app.draw(ui),
         },
         None,
@@ -196,9 +202,80 @@ fn light_changes_reach_the_keyboard_at_once() {
 }
 
 #[test]
+fn a_mode_the_keyboard_does_not_know_plays_only_on_the_screen() {
+    let (mut w, _store) = open(Model::Qk61V2, "ui-trial");
+    let before = app(&w).work().unwrap().draft.light();
+    click(&mut w, "Игры");
+    click(&mut w, "Змейка");
+    let effect = |w: &Window| {
+        let app = app(w);
+        Source::of(app.light.keys(app.work().unwrap()).effect)
+    };
+    assert!(matches!(effect(&w), Source::Mode(_)));
+    let work = app(&w).work().unwrap();
+    assert_eq!((work.draft.light(), work.draft.light_edits()), (before, (None, None)), "nothing goes to the keyboard");
+    click(&mut w, "Спокойные");
+    click(&mut w, "Чистый цвет");
+    assert!(effect(&w).is_factory());
+    assert_ne!(app(&w).work().unwrap().draft.base().light, before);
+}
+
+#[test]
+fn a_drawing_is_painted_with_the_mouse_and_kept() {
+    let (mut w, store) = open_with(Example { model: Model::Qk61V2, fidoo: true }, "ui-paint");
+    click(&mut w, "Рисунки");
+    click(&mut w, "Чистый лист");
+    let work = app(&w).work().unwrap();
+    assert_eq!(work.draft.base().light.unwrap().effect, Source::Drawing(0).number(), "the keyboard shows the drawing");
+    let key = |name| w.get_all_by_label(name).next().unwrap().rect().center();
+    let (q, r, s) = (key("Q"), key("R"), key("S"));
+    w.event(Event::PointerMoved(q));
+    w.step();
+    button(&mut w, q, true);
+    w.step();
+    w.event(Event::PointerMoved(r));
+    w.step();
+    button(&mut w, r, false);
+    settle(&mut w);
+    let painted = |w: &Window| {
+        let picture = app(w).work().unwrap().drawing(0).unwrap().picture;
+        (0..61).filter(|i| picture.get(*i) == Some([255, 0, 0])).collect::<Vec<_>>()
+    };
+    assert_eq!(painted(&w), [15, 16, 17, 18], "Q W E R, although the mouse jumped");
+    press_at(&mut w, s);
+    assert_eq!(painted(&w).len(), 5);
+    click(&mut w, "Отменить");
+    click(&mut w, "Отменить");
+    assert!(painted(&w).is_empty());
+    click(&mut w, "Буквы");
+    click(&mut w, "Волна");
+    click(&mut w, "Готово");
+    assert!(app(&w).light.easel.is_none());
+    wait(&mut w, |_| store.drawings("qk61-v2")[0].as_ref().is_some_and(|d| d.picture.motion == 3));
+    assert_eq!(painted(&w).len(), 26);
+}
+
+#[test]
+fn a_deleted_drawing_leaves_the_keys() {
+    let (mut w, store) = open(Model::Qk75, "ui-delete");
+    let before = app(&w).work().unwrap().draft.light();
+    click(&mut w, "Рисунки");
+    click(&mut w, "Закат");
+    click(&mut w, "Удалить");
+    assert!(app(&w).work().unwrap().drawing(0).is_some(), "one click only asks");
+    click(&mut w, "Точно удалить");
+    let work = app(&w).work().unwrap();
+    assert_eq!((work.drawing(0), work.draft.light()), (None, before));
+    assert_eq!(Some(app(&w).light.keys(work)), before);
+    assert!(store.drawings("qk75").iter().all(Option::is_none));
+}
+
+#[test]
 fn every_page_of_every_keyboard_draws() {
-    for (model, name) in [(Model::Qk61V1, "ui-v1"), (Model::Qk61V2, "ui-v2"), (Model::Qk75, "ui-75")] {
-        let (mut w, _store) = open(model, name);
+    let all = [(Model::Qk61V1, false), (Model::Qk61V2, false), (Model::Qk61V2, true), (Model::Qk75, true)];
+    for (model, fidoo) in all {
+        let name = &format!("ui-{model:?}-{fidoo}");
+        let (mut w, _store) = open_with(Example { model, fidoo }, name);
         for page in [Page::Light, Page::Keys, Page::Macros, Page::Device, Page::About] {
             w.state_mut().as_mut().unwrap().go(page);
             settle(&mut w);

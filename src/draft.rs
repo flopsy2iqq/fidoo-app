@@ -3,6 +3,7 @@
 
 use crate::board::Board;
 use crate::keycodes::{Codec, TRANSPARENT};
+use crate::via::Fidoo;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -47,6 +48,9 @@ pub struct Snapshot {
     pub macros: Vec<u8>,
     #[serde(default = "usual_macro_count")]
     pub macro_count: u8,
+    /// Only with the Fidoo firmware.
+    #[serde(default)]
+    pub fidoo: Option<Fidoo>,
 }
 
 fn usual_macro_count() -> u8 {
@@ -244,6 +248,11 @@ impl Draft {
         self.tidy();
     }
 
+    /// The keyboard reported its charge and the like anew.
+    pub fn refresh(&mut self, fidoo: Fidoo) {
+        self.base.fidoo = Some(fidoo);
+    }
+
     /// Light settings the keyboard does not have yet: (backlight, separate strip).
     pub fn light_edits(&self) -> (Option<Light>, Option<Light>) {
         (self.pending.light, self.pending.lamp)
@@ -290,6 +299,7 @@ mod tests {
             lamp: None,
             macros: vec![0; 64],
             macro_count: 16,
+            fidoo: None,
         }
     }
 

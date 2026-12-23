@@ -35,6 +35,8 @@ pub struct Board {
     pub lamp: Option<Lamp>,
     /// Vendor keycodes, one list per known firmware generation, newest last.
     pub vendor_keys: &'static [&'static [Vendor]],
+    /// The number of this keyboard in the Fidoo firmware, if there can be one for it.
+    pub fidoo: Option<u8>,
 }
 
 /// The separate light: the indicator at the right edge of V2, the underglow of V1.
@@ -490,6 +492,7 @@ impl Board {
                 max_brightness: 255,
                 lamp: Some(Lamp { effects: LAMP_V1, max_brightness: 255, max_speed: 255 }),
                 vendor_keys: &[VENDOR_V1],
+                fidoo: None,
             },
             Model::Qk61V2 => Board {
                 model,
@@ -505,6 +508,7 @@ impl Board {
                 max_brightness: 160,
                 lamp: Some(Lamp { effects: LAMP_V2, max_brightness: 160, max_speed: 4 }),
                 vendor_keys: &[VENDOR_V2_2024, VENDOR_V2_2026],
+                fidoo: Some(1),
             },
             Model::Qk75 => Board {
                 model,
@@ -520,6 +524,7 @@ impl Board {
                 max_brightness: 200,
                 lamp: None,
                 vendor_keys: &[VENDOR_QK75],
+                fidoo: Some(2),
             },
         }
     }
@@ -537,6 +542,10 @@ impl Board {
 
     pub fn by_id(id: &str) -> Option<Model> {
         Self::all().into_iter().find(|m| Board::new(*m).id == id)
+    }
+
+    pub fn by_fidoo(number: u8) -> Option<Model> {
+        Self::all().into_iter().find(|m| Board::new(*m).fidoo == Some(number))
     }
 
     pub fn cells(&self) -> usize {

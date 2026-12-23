@@ -1,8 +1,8 @@
 //! The big keyboard in the middle of the window.
 
 use super::motion::{ease, progress};
-use super::theme::{CASE, Cap, INK, LINE, Mood, TEXT, Tone, fitted, strong};
-use crate::board::Board;
+use super::theme::{CAP, CASE, Cap, INK, LINE, Mood, TEXT, Tone, fitted, strong};
+use crate::board::{Board, Model};
 use crate::keycodes::Legend;
 use eframe::egui::{self, Color32, CursorIcon, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
@@ -30,6 +30,8 @@ pub struct Scene<'a> {
     pub hand: Hand,
     /// Colour of the light strip under the case by position from 0 to 1.
     pub strip: Option<&'a dyn Fn(f32) -> Color32>,
+    /// The three lights of the indicator, from top to bottom.
+    pub lights: Option<[Color32; 3]>,
     /// Keys that are down on the real keyboard.
     pub held: &'a [usize],
     /// How far a wave of light has run over the keys, from 0 to 1.
@@ -38,6 +40,8 @@ pub struct Scene<'a> {
 
 #[derive(Default)]
 pub struct Touched {
+    /// The mouse is over the keyboard, on a key or between keys.
+    pub over: bool,
     pub clicked: Option<usize>,
     pub hovered: Option<usize>,
     /// One key was dragged onto another: (from, to), as indexes into `Board::keys`.
@@ -58,14 +62,24 @@ struct Flight {
 
 const PAD: f32 = 12.0;
 
+/// The indicator of the second QK61 needs some room at the right.
+fn has_lights(board: &Board) -> bool {
+    board.model == Model::Qk61V2
+}
+
+/// All of the case that is not keys, across its width.
+fn sides(board: &Board) -> f32 {
+    2.0 * PAD + if has_lights(board) { 14.0 } else { 0.0 }
+}
+
 fn height(board: &Board, width: f32) -> f32 {
     let (w, h) = board.size();
-    (width - 2.0 * PAD) / w * h + 2.0 * PAD
+    (width - sides(board)) / w * h + 2.0 * PAD
 }
 
 pub fn width_for_height(board: &Board, height: f32) -> f32 {
     let (w, h) = board.size();
-    (height - 2.0 * PAD) / h * w + 2.0 * PAD
+    (height - 2.0 * PAD) / h * w + sides(board)
 }
 
 /// Brightness of the wave at a key, and whether the wave has already passed its middle.
@@ -80,8 +94,8 @@ fn wave_at(board: &Board, i: usize, part: f32) -> (f32, bool) {
 }
 
 pub fn show(ui: &mut Ui, board: &Board, width: f32, scene: Scene, look: impl Fn(usize) -> Look) -> Touched {
-    let (area, _) = ui.allocate_exact_size(vec2(width, height(board, width)), Sense::hover());
-    let unit = (width - 2.0 * PAD) / board.size().0;
+    let (area, whole) = ui.allocate_exact_size(vec2(width, height(board, width)), Sense::hover());
+    let unit = (width - sides(board)) / board.size().0;
     let p = ui.painter().clone();
     let ctx = ui.ctx().clone();
     let root = Id::unique("keyboard");
@@ -89,6 +103,9 @@ pub fn show(ui: &mut Ui, board: &Board, width: f32, scene: Scene, look: impl Fn(
         under_light(&p, area, colour);
     }
     p.rect(area, 12, CASE, Stroke::new(1.0, LINE), StrokeKind::Inside);
+    if has_lights(board) {
+        indicator(&p, area, scene.lights.unwrap_or([CAP; 3]));
+    }
 
     let place = |i: usize| {
         let k = &board.keys[i];
@@ -101,7 +118,8 @@ pub fn show(ui: &mut Ui, board: &Board, width: f32, scene: Scene, look: impl Fn(
 
     let sense = if scene.hand == Hand::Nothing { Sense::hover() } else { Sense::click_and_drag() };
     let responses: Vec<Response> = all.clone().map(|i| ui.interact(place(i), root.with(i), sense)).collect();
-    let mut touched = Touched { hovered: responses.iter().position(|r| r.hovered()), ..Default::default() };
+    let hovered = responses.iter().position(|r| r.hovered());
+    let mut touched = Touched { over: whole.contains_pointer(), hovered, ..Default::default() };
     let active = responses.iter().position(|r| r.dragged() || r.drag_stopped() || r.is_pointer_button_down_on());
     let mut dragged = None;
     match scene.hand {
@@ -215,6 +233,22 @@ fn paint_knob(p: &egui::Painter, rect: Rect, l: &Look, mood: Mood) {
     p.line_segment(mark, Stroke::new(2.0, ink));
     let g = fitted(p, &l.legend.main, strong(11.0), ink, r * 1.4);
     p.galley(rect.center() - g.size() / 2.0 + vec2(0.0, 2.0), g, ink);
+}
+
+/// Three small lights one above the other at the right edge.
+fn indicator(p: &egui::Painter, area: Rect, lights: [Color32; 3]) {
+    let size = vec2(5.0, 24.0);
+    let step = size.y + 7.0;
+    for (n, c) in lights.into_iter().enumerate() {
+        let centre = pos2(area.right() - 13.0, area.center().y + (n as f32 - 1.0) * step);
+        let light = Rect::from_center_size(centre, size);
+        let strength = c.r().max(c.g()).max(c.b()) as f32 / 255.0;
+        if c != CAP {
+            let glow = egui::Shadow { offset: [0, 0], blur: 12, spread: 2, color: c.gamma_multiply(0.55 * strength) };
+            p.add(glow.as_shape(light, 3));
+        }
+        p.rect_filled(light, 2.5, CAP.lerp_to_gamma(c, (strength * 1.6).min(1.0)));
+    }
 }
 
 /// The light strip shines out from below the case and fades towards the desk.

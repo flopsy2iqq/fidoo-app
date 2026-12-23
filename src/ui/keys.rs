@@ -131,7 +131,7 @@ impl App {
         };
         let turned = matches!(selected, Some(Spot::KnobLeft | Spot::KnobRight));
         let held = self.held(work);
-        let scene = Scene { hand: Hand::Moves, held: &held, wave: self.wave(ui.ctx()), strip: None };
+        let scene = Scene { hand: Hand::Moves, held: &held, wave: self.wave(ui.ctx()), ..Default::default() };
         let touched = keyboard::show(ui, &work.board, width, scene, |i| {
             let p = places[i];
             let code = work.draft.code(p);

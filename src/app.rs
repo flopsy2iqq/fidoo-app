@@ -1,16 +1,19 @@
 //! The window: top bar, pages, the bar with unwritten edits.
 
-use crate::board::{Board, Model, Vendor};
+use crate::board::{Board, Vendor};
 use crate::draft::{Draft, Edits, Light, Place, Snapshot, Spot};
+use crate::drawing::Drawing;
 use crate::effects;
+use crate::engine::{Facts, Grid};
 use crate::i18n::{is_russian, plural, tr};
 use crate::keycodes::{Action, Codec, Legend, Names, layer_name, typed};
+use crate::stage::Source;
 use crate::store::{Settings, Store};
 use crate::ui::motion::{self, ease, enter, follow, progress, switch};
 use crate::ui::theme::{self, *};
 use crate::ui::{device::DevicePage, keyboard, keys::KeysPage, keys::usb_code, light::LightPage, macros::MacroPage, window};
 use crate::via::channel;
-use crate::worker::{self, Event, Order, Trouble, Worker};
+use crate::worker::{self, Event, Example, Order, Trouble, Worker};
 use eframe::egui::{self, Color32, Frame, Id, Label, Margin, Panel, Rect, RichText, Stroke, StrokeKind, Ui, vec2};
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -19,8 +22,18 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Link {
     Nothing,
+    /// Only the dongle answers: the keyboard sleeps or its firmware cannot talk through it.
     Dongle,
     Cable,
+    /// The keyboard itself answers through the dongle.
+    Radio,
+}
+
+impl Link {
+    /// Whether settings reach the keyboard.
+    pub fn works(self) -> bool {
+        matches!(self, Link::Cable | Link::Radio)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,15 +50,48 @@ pub struct Work {
     pub board: Board,
     pub draft: Draft,
     pub spots: Vec<effects::Spot>,
+    pub grid: Grid,
+    /// What the user has painted. The place in the list is the place in the keyboard's memory.
+    pub drawings: Vec<Option<Drawing>>,
     vendor: &'static [Vendor],
     /// Lighting at the moment the keyboard was connected.
     pub light_before: (Option<Light>, Option<Light>),
 }
 
 impl Work {
-    fn new(board: Board, base: Snapshot, edits: Edits) -> Self {
+    fn new(board: Board, base: Snapshot, edits: Edits, drawings: Vec<Option<Drawing>>) -> Self {
         let light_before = (base.light, base.lamp);
-        Work { spots: effects::spots(&board), vendor: board.vendor_keys[0], draft: Draft::new(base, edits), light_before, board }
+        Work {
+            spots: effects::spots(&board),
+            grid: Grid::new(&board),
+            vendor: board.vendor_keys[0],
+            draft: Draft::new(base, edits),
+            drawings,
+            light_before,
+            board,
+        }
+    }
+
+    pub fn drawing(&self, slot: u8) -> Option<&Drawing> {
+        self.drawings.get(slot as usize)?.as_ref()
+    }
+
+    /// Whether the keyboard itself can play this light on its keys.
+    pub fn plays(&self, source: Source) -> bool {
+        let fidoo = self.draft.base().fidoo;
+        match source {
+            Source::Factory(_) => true,
+            Source::Mode(n) => fidoo.is_some_and(|f| n < f.modes),
+            Source::Drawing(n) => fidoo.is_some_and(|f| n < f.slots),
+        }
+    }
+
+    /// The same for the indicator.
+    pub fn plays_lamp(&self, source: Source) -> bool {
+        match source {
+            Source::Mode(n) => self.draft.base().fidoo.is_some_and(|f| n < f.lamp_modes),
+            _ => true,
+        }
     }
 
     pub fn codec(&self) -> Codec {
@@ -107,6 +153,8 @@ struct Toast {
 /// Height of the bar with unwritten edits.
 const EDITS: f32 = 60.0;
 
+const CHANNELS: [u8; 3] = [channel::BACKLIGHT, channel::LAMP, channel::FIDOO];
+
 /// Draws a page once and saves a picture of it. Used for the README and for checking the design.
 pub struct Shot {
     pub file: PathBuf,
@@ -114,6 +162,11 @@ pub struct Shot {
     /// Matrix cell to select. Also puts a few example edits into the draft.
     pub select: Option<u16>,
     pub ask: bool,
+    /// Lights to choose, by the number of the effect.
+    pub effect: Option<u8>,
+    pub lamp: Option<u8>,
+    /// Opens a drawing for painting.
+    pub paint: bool,
     /// Which frame to save, to look at a movement halfway.
     pub frame: u32,
 }
@@ -136,7 +189,7 @@ pub struct App {
     down: Vec<u8>,
     /// When a wave of light set off over the keyboard: it has just been connected or written.
     wave: f64,
-    demo: Option<Model>,
+    demo: Option<Example>,
     worker: Worker,
     work: Option<Work>,
     trouble: Option<Trouble>,
@@ -147,13 +200,15 @@ pub struct App {
     bar_text: String,
     writing: bool,
     /// Light channels to store permanently once the user stops moving sliders.
-    save_light: [Option<Instant>; 2],
+    save_light: [Option<Instant>; 3],
+    /// Settings and drawings to write to the disk, for the same reason.
+    save_files: Option<Instant>,
     kept_edits: Edits,
     shot: Option<(Shot, u32)>,
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, store: Store, demo: Option<Model>, shot: Option<Shot>) -> Self {
+    pub fn new(ctx: &egui::Context, store: Store, demo: Option<Example>, shot: Option<Shot>) -> Self {
         theme::install(ctx);
         let settings = store.settings();
         motion::set_calm(settings.calm);
@@ -162,7 +217,7 @@ impl App {
             None => settings.keyboard.as_deref().and_then(|id| {
                 let board = Board::new(Board::by_id(id)?);
                 let base = store.last_seen(id).filter(|s| s.fits(&board))?;
-                Some(Work::new(board, base, store.edits(id)))
+                Some(Work::new(board, base, store.edits(id), store.drawings(id)))
             }),
         };
         App {
@@ -186,7 +241,8 @@ impl App {
             asked: vec![],
             bar_text: String::new(),
             writing: false,
-            save_light: [None; 2],
+            save_light: [None; 3],
+            save_files: None,
             store,
             settings,
             demo,
@@ -212,14 +268,49 @@ impl App {
         }
     }
 
-    /// Shows a light change on the keyboard at once. Without a cable it stays in the draft.
+    /// Writes settings and drawings to the disk once the user has stopped changing them.
+    pub fn keep_soon(&mut self) {
+        self.save_files = Some(Instant::now() + Duration::from_millis(800));
+    }
+
+    /// Shows a light change on the keyboard at once. Without a link it stays in the draft.
     pub fn send_light(&mut self, work: &mut Work, ch: u8, light: Light) {
-        if self.link != Link::Cable {
+        if !self.link.works() {
             return;
         }
         self.order(Order::Light { channel: ch, light });
         work.draft.light_written();
-        self.save_light[(ch == channel::LAMP) as usize] = Some(Instant::now() + Duration::from_millis(1200));
+        self.save_later(ch);
+    }
+
+    fn save_later(&mut self, ch: u8) {
+        let place = CHANNELS.iter().position(|c| *c == ch).unwrap_or(0);
+        self.save_light[place] = Some(Instant::now() + Duration::from_millis(1200));
+    }
+
+    /// Changes something that only the Fidoo firmware has, if it is there.
+    pub fn send_extra(&mut self, work: &Work, order: Order) {
+        if self.link.works() && work.draft.base().fidoo.is_some() {
+            self.order(order);
+            self.save_later(channel::FIDOO);
+        }
+    }
+
+    pub fn send_picture(&mut self, work: &Work, slot: u8) {
+        if let Some(d) = work.drawing(slot) {
+            self.send_extra(work, Order::Picture { slot, bytes: d.picture.bytes(work.board.keys.len()) });
+        }
+    }
+
+    /// What the light modes may show about the keyboard.
+    pub fn facts(&self, work: &Work) -> Facts {
+        let own = tr("ПРИВЕТ, FIDOO ♥", "HELLO, FIDOO ♥");
+        let fidoo = work.draft.base().fidoo;
+        let mut facts = Facts::new(fidoo.map_or(70, |f| f.battery), self.settings.text.as_deref().unwrap_or(own));
+        if let Some(f) = fidoo {
+            (facts.charging, facts.link) = (f.charging as u8, f.link);
+        }
+        facts
     }
 
     fn listen_to_worker(&mut self, now: f64) {
@@ -228,16 +319,26 @@ impl App {
             match event {
                 Event::Nothing => self.link = Link::Nothing,
                 Event::Dongle => self.link = Link::Dongle,
-                Event::Connected(s) => {
-                    if self.link != Link::Cable {
+                Event::Connected { snapshot, radio } => {
+                    if !self.link.works() {
                         self.wave = now;
                     }
-                    let light = (s.light, s.lamp);
-                    self.connected(*s);
+                    let light = (snapshot.light, snapshot.lamp);
+                    self.link = if radio { Link::Radio } else { Link::Cable };
+                    self.connected(*snapshot);
                     if let Some(w) = &mut self.work {
                         w.light_before = light;
                     }
                 }
+                Event::State(f) => {
+                    if let Some(w) = &mut self.work {
+                        w.draft.refresh(f);
+                    }
+                    if self.link == Link::Dongle {
+                        (self.link, self.wave) = (Link::Radio, now);
+                    }
+                }
+                Event::Asleep => self.link = Link::Dongle,
                 Event::Written(s) => {
                     self.writing = false;
                     self.wave = now;
@@ -273,9 +374,9 @@ impl App {
     fn connected(&mut self, s: Snapshot) {
         let Some(board) = Board::by_id(&s.keyboard).map(Board::new).filter(|b| s.fits(b)) else {
             self.say(tr("Клавиатура прислала незнакомую раскладку", "The keyboard sent an unknown layout"), true);
+            self.link = Link::Nothing;
             return;
         };
-        self.link = Link::Cable;
         if let Err(e) = self.store.remember(&s) {
             self.say(&format!("{} {e}", tr("Не удалось сохранить:", "Could not save:")), true);
         }
@@ -287,13 +388,27 @@ impl App {
             Some(w) => w.draft.rebase(s),
             None => {
                 let edits = if self.demo.is_some() { Edits::default() } else { self.store.edits(board.id) };
-                self.work = Some(Work::new(board, s, edits));
+                let drawings = self.store.drawings(board.id);
+                self.work = Some(Work::new(board, s, edits, drawings));
+                self.light = LightPage::default();
             }
         }
     }
 
     fn after_frame(&mut self, ctx: &egui::Context) {
-        for (i, ch) in [channel::BACKLIGHT, channel::LAMP].into_iter().enumerate() {
+        if let Some(at) = self.save_files {
+            if at <= Instant::now() {
+                self.save_files = None;
+                self.keep_settings();
+                let saved = self.work.as_ref().map_or(Ok(()), |w| self.store.save_drawings(w.board.id, &w.drawings));
+                if let Err(e) = saved {
+                    self.say(&format!("{} {e}", tr("Рисунки не сохранились:", "The drawings were not saved:")), true);
+                }
+            } else {
+                ctx.request_repaint_after(at - Instant::now());
+            }
+        }
+        for (i, ch) in CHANNELS.into_iter().enumerate() {
             match self.save_light[i] {
                 Some(at) if at <= Instant::now() => {
                     self.save_light[i] = None;
@@ -322,6 +437,12 @@ impl App {
                 }
                 self.asking = shot.ask;
             }
+            if *frames == 6 && let Some(mut w) = self.work.take() {
+                let (effect, lamp, paint) = (shot.effect, shot.lamp, shot.paint);
+                self.light.show_off(&mut w, effect, lamp, paint);
+                self.work = Some(w);
+            }
+            let Some((shot, frames)) = &mut self.shot else { return };
             if *frames == shot.frame {
                 let file = shot.file.clone();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
@@ -377,15 +498,21 @@ impl App {
     fn status(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.x = 10.0;
         let name = self.work.as_ref().map_or("", |w| w.board.name);
+        let fidoo = self.work.as_ref().and_then(|w| w.draft.base().fidoo);
+        if let (true, Some(f)) = (self.link.works(), fidoo) {
+            battery(ui, f.battery, f.charging);
+            ui.add_space(6.0);
+        }
         let text = match self.link {
-            Link::Cable => name,
+            Link::Cable | Link::Radio => name,
+            Link::Dongle if fidoo.is_some() => tr("Клавиатура спит", "The keyboard is asleep"),
             Link::Dongle => tr("Через донгл", "Over the dongle"),
             Link::Nothing => tr("Не подключена", "Not connected"),
         };
         ui.label(RichText::new(text).color(MUTED));
         // A small lamp: lit on the cable, an outline over the dongle, dark without a keyboard.
         let (rect, _) = ui.allocate_exact_size(square(8.0), egui::Sense::hover());
-        let lit = switch(ui.ctx(), Id::unique("lamp"), self.link == Link::Cable, 0.4);
+        let lit = switch(ui.ctx(), Id::unique("lamp"), self.link.works(), 0.4);
         let ring = switch(ui.ctx(), Id::unique("lamp-ring"), self.link == Link::Dongle, 0.4);
         ui.painter().rect_filled(rect, 2, LINE.lerp_to_gamma(TEXT, lit).gamma_multiply(1.0 - ring));
         ui.painter().rect_stroke(rect, 2, Stroke::new(1.5, TEXT.gamma_multiply(ring)), StrokeKind::Inside);
@@ -398,7 +525,7 @@ impl App {
     }
 
     /// Starts over with the real keyboard or with an example.
-    fn switch(&mut self, ctx: &egui::Context, demo: Option<Model>) {
+    fn switch(&mut self, ctx: &egui::Context, demo: Option<Example>) {
         let store = if demo.is_some() { demo_store() } else { Store::open() };
         *self = App::new(ctx, store, demo, None);
     }
@@ -430,7 +557,7 @@ impl App {
             ui.allocate_ui_with_layout(vec2(396.0, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 for b in boards {
                     if quiet(ui, b.name).clicked() {
-                        self.switch(ui.ctx(), Some(b.model));
+                        self.switch(ui.ctx(), Some(Example { model: b.model, fidoo: false }));
                     }
                 }
             });
@@ -487,7 +614,7 @@ impl App {
     fn edits_bar(&mut self, ui: &mut Ui, work: &mut Work, leaving: bool) {
         let waiting = work.draft.waiting();
         let light = work.draft.light_edits();
-        let wired = self.link == Link::Cable;
+        let wired = self.link.works();
         ui.horizontal_centered(|ui| {
             let text = if leaving {
                 std::mem::take(&mut self.bar_text)
@@ -514,6 +641,9 @@ impl App {
                     ui.label(RichText::new(tr("Подключите кабель, чтобы записать", "Plug in the cable to write")).color(MUTED));
                 } else if primary(ui, tr("Записать в клавиатуру", "Write to the keyboard")).clicked() {
                     if let Some(l) = light.0 {
+                        if let Source::Drawing(slot) = Source::of(l.effect) {
+                            self.send_picture(work, slot);
+                        }
                         self.send_light(work, channel::BACKLIGHT, l);
                     }
                     if let Some(l) = light.1 {
@@ -598,7 +728,7 @@ impl App {
             self.writing = true;
             self.order(Order::Write { keys, macros: work.draft.macro_edit() });
         }
-        if yes || no || answer.should_close() || self.link != Link::Cable {
+        if yes || no || answer.should_close() || !self.link.works() {
             self.asking = false;
         }
     }
@@ -773,9 +903,24 @@ impl App {
     }
 }
 
-fn start(ctx: &egui::Context, demo: Option<Model>, store: &Store) -> Worker {
+fn start(ctx: &egui::Context, demo: Option<Example>, store: &Store) -> Worker {
     let ctx = ctx.clone();
     worker::start(demo, store.clone(), move || ctx.request_repaint())
+}
+
+/// The charge as a small battery with the number beside it. The row runs from right to left.
+fn battery(ui: &mut Ui, percent: u8, charging: bool) {
+    let text = if charging { format!("{percent}% +") } else { format!("{percent}%") };
+    let low = percent < 15 && !charging;
+    ui.label(RichText::new(text).color(if low { RED } else { MUTED }));
+    let (rect, _) = ui.allocate_exact_size(vec2(25.0, 12.0), egui::Sense::hover());
+    let body = Rect::from_min_size(rect.min, vec2(22.0, 12.0));
+    let p = ui.painter();
+    p.rect_stroke(body, 3, Stroke::new(1.5, MUTED), StrokeKind::Inside);
+    p.rect_filled(Rect::from_min_size(body.right_center() + vec2(1.0, -2.5), vec2(2.0, 5.0)), 1, MUTED);
+    let full = body.shrink(3.5);
+    let inside = Rect::from_min_size(full.min, vec2(full.width() * percent as f32 / 100.0, full.height()));
+    p.rect_filled(inside, 1, if low { RED } else { TEXT });
 }
 
 /// The example never touches the files of the real keyboard.

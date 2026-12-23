@@ -15,6 +15,11 @@ fn facts() -> Facts {
     Facts::new(64, "Fidoo ♥ Привет")
 }
 
+fn look(mode: &Mode) -> Look {
+    let [hue, sat, speed] = mode.best();
+    Look { hue, sat, val: 255, speed }
+}
+
 fn lit(colours: &[Rgb]) -> bool {
     colours.iter().flatten().any(|v| *v > 60)
 }
@@ -76,7 +81,7 @@ fn every_mode_lights_up_and_never_stops() {
                 if step % 97 == 0 {
                     player.press(&grid, (step % grid.spots.len() as u32) as u8);
                 }
-                let colours = player.frame(&grid, &facts(), mode.look(), passed, None);
+                let colours = player.frame(&grid, &facts(), look(mode), passed, None);
                 bright += lit(&colours) as u32;
                 frames.insert(colours);
             }
@@ -96,7 +101,7 @@ fn every_mode_of_the_indicator_lights_up() {
                 player.press();
             }
             let passed = if step % 900 == 899 { 50000 } else { 16 };
-            bright += lit(&player.frame(&facts(), mode.look(), passed, None, None)) as u32;
+            bright += lit(&player.frame(&facts(), look(mode), passed, None, None)) as u32;
         }
         assert!(bright > 300, "{} is dark: {bright}", mode.id);
     }
@@ -154,7 +159,7 @@ fn sheets() {
                 if mode.group == FxGroup::Typing && n % 20 == 0 {
                     player.type_something(&grid);
                 }
-                let colours = player.frame(&grid, &facts(), mode.look(), 17, None);
+                let colours = player.frame(&grid, &facts(), look(mode), 17, None);
                 if n % 66 != 65 {
                     continue;
                 }
@@ -180,7 +185,7 @@ fn sheets() {
             if n % 20 == 0 {
                 player.press();
             }
-            let colours = player.frame(&facts(), mode.look(), 17, None, None);
+            let colours = player.frame(&facts(), look(mode), 17, None, None);
             for (lamp, c) in (0..).zip(colours) {
                 for (x, y) in (0..10).flat_map(|x| (0..10).map(move |y| (x, y))) {
                     sheet.put_pixel(n / 9 * 12 + x, line * 40 + lamp * 11 + y, image::Rgb(c));
