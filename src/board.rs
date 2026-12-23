@@ -242,25 +242,26 @@ impl Fx {
     }
 }
 
-/// Effect numbers used by the 36B0 firmware family (QK61 V2 and QK75).
+/// Effect numbers used by the 36B0 firmware family (QK61 V2 and QK75). Checked against the machine code of the
+/// factory's V0102: CIDOO's file for VIA swaps the names of 15 to 17 and of 43 and 44.
 const FX_36B0: &[Fx] = {
     use Fx::*;
     &[
         Off, Solid, AlphasMods, GradientUpDown, GradientLeftRight, Breathing, BandSat, BandVal, PinwheelSat,
-        PinwheelVal, SpiralSat, SpiralVal, CycleAll, CycleLeftRight, CycleUpDown, CycleOutIn, CycleOutInDual, Chevron,
+        PinwheelVal, SpiralSat, SpiralVal, CycleAll, CycleLeftRight, CycleUpDown, Chevron, CycleOutIn, CycleOutInDual,
         CyclePinwheel, CycleSpiral, DualBeacon, RainbowBeacon, RainbowPinwheels, Flower, Raindrops, Jellybean,
         HueBreathing, HuePendulum, HueWave, PixelFlow, DigitalRain, Reactive, ReactiveWide, ReactiveMultiWide,
         ReactiveCross, ReactiveMultiCross, ReactiveNexus, ReactiveMultiNexus, Splash, MultiSplash, SolidSplash,
-        SolidMultiSplash, Starlight, StarlightDualHue, StarlightDualSat, Riverflow,
+        SolidMultiSplash, Starlight, StarlightDualSat, StarlightDualHue, Riverflow,
     ]
 };
 
-/// Effect numbers used by the first QK61 (28E9:3008).
+/// Effect numbers used by the first QK61 (28E9:3008), in the order of QMK, from which all of them come.
 const FX_V1: &[Fx] = {
     use Fx::*;
     &[
         Off, Solid, GradientUpDown, GradientLeftRight, Breathing, BandSat, BandVal, PinwheelSat, PinwheelVal,
-        SpiralSat, SpiralVal, CycleAll, CycleLeftRight, CycleUpDown, CycleOutIn, CycleOutInDual, Chevron,
+        SpiralSat, SpiralVal, CycleAll, CycleLeftRight, CycleUpDown, Chevron, CycleOutIn, CycleOutInDual,
         CyclePinwheel, CycleSpiral, DualBeacon, RainbowBeacon, RainbowPinwheels, HueBreathing, HuePendulum, HueWave,
         Heatmap, DigitalRain, ReactiveSimple, Reactive, ReactiveWide, ReactiveMultiWide, ReactiveCross,
         ReactiveMultiCross, ReactiveNexus, ReactiveMultiNexus, Splash, MultiSplash, SolidSplash, SolidMultiSplash,
