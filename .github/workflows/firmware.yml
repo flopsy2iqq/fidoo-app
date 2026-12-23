@@ -1,11 +1,17 @@
 name: Firmware
 
+# A release calls this from build.yml, so tags do not start it a second time.
 on:
   push:
+    branches: ["**"]
     paths: [".github/workflows/firmware.yml", "firmware/**", "light/**"]
   pull_request:
     paths: [".github/workflows/firmware.yml", "firmware/**", "light/**"]
   workflow_call:
+    outputs:
+      sha:
+        description: The checksum of the firmware file, for the app to compare
+        value: ${{ jobs.qk61-v2.outputs.sha }}
 
 permissions:
   contents: read
@@ -24,6 +30,8 @@ jobs:
   qk61-v2:
     runs-on: ubuntu-latest
     container: ghcr.io/qmk/qmk_cli@sha256:2dc05fc9f32efebd6b05c2b8676ee548358bc7e151e9dbf4dac6b6eed4513b07
+    outputs:
+      sha: ${{ steps.pack.outputs.sha }}
     defaults:
       run:
         shell: bash
@@ -39,6 +47,14 @@ jobs:
           git checkout -q FETCH_HEAD
           git submodule update -q --init --depth 1 lib/chibios lib/chibios-contrib lib/lufa lib/printf
       - run: python3 firmware/qk61/apply.py qmk
+      # Before the build, so that only sources get into the archive. Other keyboards are of no use here.
+      - name: Pack the sources
+        run: |
+          mkdir out
+          mv qmk/keyboards all && mkdir qmk/keyboards && cp -r all/qk61 qmk/keyboards/
+          cp firmware/README.md qmk/FIDOO.md
+          tar -C qmk --exclude-vcs --transform 'flags=rh;s,^\.,fidoo-firmware-qk61-v2,' -czf out/fidoo-firmware-qk61-v2-source.tar.gz .
+          (cat firmware/NOTICE.txt; echo; cat qmk/license_GPLv3.md) > out/fidoo-firmware-qk61-v2-licence.txt
       # Without the version the marks in the memory of the keyboard never change, so an update keeps the keymap.
       - name: Build
         run: |
@@ -46,12 +62,21 @@ jobs:
             SILENT=false SKIP_GIT=yes SKIP_VERSION=yes LTO_ENABLE=yes -j"$(nproc)"
       - run: python3 firmware/stack.py qmk/.build/qk61_default.elf
       - run: python3 firmware/qk61/check.py qmk/qk61_default.bin qmk/.build/qk61_default.elf
+      - name: Pack the firmware
+        id: pack
+        run: |
+          cp qmk/qk61_default.bin out/fidoo-firmware-qk61-v2.bin
+          echo "sha=$(sha256sum < out/fidoo-firmware-qk61-v2.bin | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          ls -l out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fidoo-firmware-qk61-v2
+          path: out/
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: qk61-v2
+          name: qk61-v2-debug
           path: |
-            qmk/qk61_default.bin
             qmk/.build/qk61_default.elf
             qmk/.build/qk61_default.map
           if-no-files-found: ignore

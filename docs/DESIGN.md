@@ -5,9 +5,10 @@
 1. Connecting a keyboard only reads it. The first keymap ever read is saved as a backup.
 2. Every keymap or macro write starts with a backup file that is read back and compared. No backup, no write.
 3. Only changed keys are written, then the whole keymap is read again and compared.
-4. The commands for keymap reset (`06`), EEPROM reset (`0A`), bootloader (`0B`) and macro reset (`10`) are not implemented at all.
+4. VIA's commands for keymap reset (`06`), EEPROM reset (`0A`), bootloader (`0B`) and macro reset (`10`) are not implemented at all. The Fidoo firmware has a command of its own that opens the loader. It takes the word LOAD and the cable, and the app sends it only from the steps that come after a fresh copy.
 5. Keycodes that erase the keyboard's memory are shown if a keymap has them, but never offered.
-6. The app does not flash firmware. It hands over a verified file and explains the steps.
+6. The app does not flash firmware. It hands over a file with the right checksum and explains the steps, and only after it has saved a copy of the keymap.
+7. A keyboard that comes back with another keymap after flashing gets the copy offered. It goes into the draft, and nothing is written before the answer.
 
 ## Parts
 
@@ -23,10 +24,16 @@
 | `store.rs` | Backups, drafts, settings |
 | `macros.rs` | Macro steps and their byte format |
 | `effects.rs` | On-screen version of the light effects |
-| `factory.rs` | Download and check of the factory firmware |
+| `firmware.rs` | Download and check of the factory's firmware and of Fidoo's |
+| `engine.rs`, `light/` | The light engine, written in C, because the firmware runs the same code |
+| `drawing.rs`, `stage.rs` | Drawings, and what the keys on the screen show |
 | `app.rs`, `ui/` | The window |
 
 The window never waits for the keyboard. It sends an `Order` to the worker and gets an `Event` back.
+
+Light and drawings reach the keyboard as soon as they change. Keys and macros wait in the draft for the button. Behind the dongle the keyboard may be asleep: then the newest order of each kind waits until it answers again. The app never replaces or deletes a drawing here with one from the keyboard, it only fills empty places.
+
+`firmware/` has a [description of its own](../firmware/README.md), and [PROTOCOL.md](PROTOCOL.md) tells how the app talks to it.
 
 ## Look
 
@@ -49,3 +56,5 @@ The QK61 V2 exists with at least two firmware generations that share one USB id.
 ## The 2.4 GHz dongle
 
 `36B0:3002` has the same settings interface as the keyboard, but with the factory firmware of the QK61 V2 it never answers on it: seven read commands were each sent six times to an awake keyboard, with no reply. The lock lamps do travel from the computer to the keyboard. Lighting one every ten seconds does not keep the keyboard awake: it went to sleep after about four minutes.
+
+The wireless module itself passes such packets on, but the keyboard's program has to fetch them. The factory's does not, Fidoo's does.

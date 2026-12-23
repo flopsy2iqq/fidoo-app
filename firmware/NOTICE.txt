@@ -1,0 +1,17 @@
+Fidoo firmware for the CIDOO QK61 V2
+https://github.com/flopsy2iqq/fidoo-app
+
+This program is free software. You may use, study, share and change it under the GNU General Public
+License, version 3, which follows below. It comes with no warranty of any kind.
+
+Its complete source, ready to build, is published next to it as fidoo-firmware-qk61-v2-source.tar.gz.
+FIDOO.md in that archive tells how to build it. The program consists of:
+
+  firmware/ of this project          GPL-2.0-or-later
+  light/ of this project             MIT
+  the open QMK port for the QK61     GPL-2.0-or-later
+    https://github.com/aliveoutside/qmk_firmware, commit d4da628a4a7cb9c77aa4229891784e3dc2aa9ef3
+  ChibiOS                            GPL-3.0, its drivers Apache-2.0
+  ChibiOS-Contrib                    Apache-2.0
+
+An independent project, not affiliated with CIDOO.
