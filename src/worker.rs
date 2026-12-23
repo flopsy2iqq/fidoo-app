@@ -128,16 +128,10 @@ pub fn start(demo: Option<Example>, store: Store, wake: impl Fn() + Send + 'stat
 }
 
 /// How often a keyboard behind the dongle is asked before it has called. The lamps of one without the Fidoo firmware
-/// flicker at every question, so the app stops soon, and it does not even begin if it knows such a keyboard only.
+/// flicker at every question, so the app soon leaves it alone, unless it knows that this keyboard can answer.
 fn patience(store: &Store) -> u32 {
-    let seen: Vec<_> = Board::all().into_iter().filter_map(|m| store.last_seen(Board::new(m).id)).collect();
-    if seen.iter().any(|s| s.fidoo.is_some_and(|f| f.answers_by_radio())) {
-        u32::MAX
-    } else if seen.is_empty() {
-        4
-    } else {
-        0
-    }
+    let answers = |m| store.last_seen(Board::new(m).id).and_then(|s| s.fidoo).is_some_and(|f| f.answers_by_radio());
+    if Board::all().into_iter().any(answers) { u32::MAX } else { 3 }
 }
 
 /// Waits for a keyboard, serves it until it is gone, waits again.
@@ -810,13 +804,13 @@ mod tests {
     #[test]
     fn the_lamps_of_a_keyboard_that_cannot_answer_do_not_flicker() {
         let store = temporary("patience");
-        assert_eq!(patience(&store), 4, "nobody knows what is behind the dongle");
+        assert_eq!(patience(&store), 3, "nobody knows what is behind the dongle");
         let see = |demo: DemoKeyboard| {
             let mut s = Session::new(Via::new(Box::new(demo)), Board::new(Model::Qk61V2), store.clone());
             store.remember(&s.read().unwrap()).unwrap();
         };
         see(DemoKeyboard::new(Model::Qk61V2));
-        assert_eq!(patience(&store), 0, "the factory's firmware");
+        assert_eq!(patience(&store), 3, "it may have got another firmware on another computer");
         see(DemoKeyboard::new(Model::Qk61V2).with_fidoo());
         assert_eq!(patience(&store), u32::MAX);
     }

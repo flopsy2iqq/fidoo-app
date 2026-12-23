@@ -1,10 +1,11 @@
-**Новое в 0.1.4.**
+**Новое в 0.1.5: настройка через донгл заработала.** В прежних версиях она не работала: программа писала «Клавиатура спит», хотя клавиатура печатала. Донгл, как оказалось, не передаёт данных программ вообще, и теперь Fidoo обходится без этого.
 
-- **Пресеты.** Подсветка, клавиши, макросы и время сна сохраняются вместе под одним именем и включаются щелчком или сочетанием Ctrl и цифры. Прежние настройки остаются рядом карточкой «Как было».
-- **Прошивка Fidoo поработала в настоящей QK61 V2**, и всё, что при этом нашлось, исправлено: режимы и рисунки не забываются без питания, заряд после прошивки верный с первого запуска.
-- **После прошивки возвращается всё:** не только раскладка и макросы, но и подсветка, время сна и режим Windows или Mac.
-- **Откат к заводской 0.0.6.** До сих пор вернуть QK61 V2 можно было только к старой 0.0.2.
-- На странице «Клавиши» видно, в каком режиме клавиатура, Windows или Mac, и его можно сменить.
+**Обновите прошивку Fidoo один раз по кабелю** на странице «Клавиатура». После этого кабель для настроек не нужен.
+
+- Подсветка, клавиши, макросы, рисунки и пресеты меняются через донгл. Это медленнее кабеля, зато программа читает только то, что изменилось.
+- Программа отличает уснувшую клавиатуру от той, чья прошивка не умеет говорить через донгл, и пишет, что делать.
+- Проснувшись, клавиатура сама сообщает о себе, и связь возвращается сразу.
+- Если связь с радиомодулем внутри клавиатуры замрёт, прошивка восстановит её сама.
 
 Fidoo App настраивает клавиатуры CIDOO QK61 V1, QK61 V2 и QK75:
 
@@ -30,13 +31,14 @@ Fidoo App настраивает клавиатуры CIDOO QK61 V1, QK61 V2 и 
 
 ---
 
-**New in 0.1.4:**
+**New in 0.1.5: settings over the dongle work.** In earlier versions they did not: the app said that the keyboard was asleep while it was typing. The dongle turned out to pass no data of programs at all, and now Fidoo manages without.
 
-- **Presets.** Lighting, keys, macros and sleep times are kept together under one name. A click or Ctrl and a digit puts a preset on, and what was there before stays next to it.
-- **The Fidoo firmware has run on a real QK61 V2**, and all that came up there is fixed: modes and drawings survive without power, and the battery level is right from the first start.
-- **Everything comes back after flashing:** not only the keymap and macros, but lighting, sleep times and the Windows or Mac mode as well.
-- **A way back to the factory's 0.0.6.** Until now the QK61 V2 could only go back to the old 0.0.2.
-- The Keys page shows whether the keyboard is in the Windows or the Mac mode and can change it.
+**Update the Fidoo firmware once over the cable** on the Keyboard page. After that no cable is needed for settings.
+
+- Lighting, keys, macros, drawings and presets change over the dongle. This is slower than the cable, but the app reads only what has changed.
+- The app tells a sleeping keyboard from one whose firmware cannot talk through the dongle, and says what to do.
+- A keyboard that wakes up reports by itself, and the connection is back at once.
+- If the link to the wireless module inside the keyboard gets stuck, the firmware frees it by itself.
 
 Fidoo App sets up the CIDOO QK61 V1, QK61 V2 and QK75: lighting with live miniatures, drawings key by key, a keymap editor with a draft and undo, presets, macros, and automatic copies before every write.
 

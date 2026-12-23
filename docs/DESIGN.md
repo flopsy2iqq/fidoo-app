@@ -63,4 +63,4 @@ The QK61 V2 exists with at least two firmware generations that share one USB id.
 
 The wireless module does not pass such packets on, whatever the firmware does. But the lamps of the locks reach the keyboard, and its media keys reach the computer, so the Fidoo firmware and `lamps.rs` talk with these. [PROTOCOL.md](PROTOCOL.md#through-the-dongle) describes how.
 
-This way is slow: a small question takes a fraction of a second, and reading everything takes many seconds. So behind the dongle the app keeps what it knows, asks only for digests, and reads what has changed. The lamps of a keyboard that does not understand them flicker at a question, so one that is known to have the factory's firmware is not asked at all.
+This way is slow: a small question takes a fraction of a second, and reading everything takes many seconds. So behind the dongle the app keeps what it knows, asks only for digests, and reads what has changed. The lamps of a keyboard that does not understand them flicker at a question, so after three questions the app leaves it alone until it calls by itself.
