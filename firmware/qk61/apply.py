@@ -122,7 +122,24 @@ CHANGES = {
             1,
         ),
     ],
-    # The next two only make the program smaller: they were the last users of floating point and of rand().
+    # The rest only makes the program smaller: these were the last users of floating point, of rand() and of a
+    # table with the kinds of characters.
+    f"{KEYBOARD}/common/user_battery.c": [
+        ("    float temp_adc_offset = 0.0f;\n", "", 1),
+        (
+            "    temp_adc_offset = (float)((15 * adc_data_1) - adc_data_15) / 14;\n\n"
+            "    if (temp_adc_offset > 0) {\n        adc_offset = (int16_t)(temp_adc_offset + 0.5);\n"
+            "    } else {\n        adc_offset = (int16_t)(temp_adc_offset - 0.5);\n    }\n\n"
+            "    adc_gain   = (uint16_t)((3584 * 1024) / (float)(adc_data_15 - adc_data_1) + 0.5);\n",
+            "    int32_t rise = adc_data_15 - adc_data_1, bias = 15 * adc_data_1 - adc_data_15;\n"
+            "    adc_offset = (int16_t)((bias > 0 ? bias + 7 : bias - 7) / 14);\n"
+            "    adc_gain   = (uint16_t)(rise > 0 ? (3584 * 1024 + rise / 2) / rise : 1024);\n",
+            1,
+        ),
+    ],
+    "quantum/send_string/send_string.c": [
+        ("while (isdigit(ascii_code)) {", "while (ascii_code >= '0' && ascii_code <= '9') {", 1),
+    ],
     "lib/chibios-contrib/os/common/ext/CMSIS/ES32/FS026/md/md_rcu.c": [
         ("    double      fration;\n", "", 1),
         (

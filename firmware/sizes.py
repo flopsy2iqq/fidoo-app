@@ -20,12 +20,12 @@ def main() -> None:
     text = text[text.index("Linker script and memory map"):]
     part = re.compile(r"^ (\.[\w.$*]+)\s+0x([0-9a-f]{8,16})\s+0x([0-9a-f]+) (\S+)$", re.M)
     for name, address, size, file in part.findall(re.sub(r"\n {10,}(?=0x)", " ", text)):
-        if int(address, 16) and int(size, 16):
-            kind = "ram" if name.startswith((".bss", ".noinit")) else "rom" if name.startswith((".text", ".rodata")) else "data"
+        kind = {"text": "program", "rodata": "tables", "data": "tables", "bss": "ram", "noinit": "ram"}.get(name.split(".")[1])
+        if kind and int(address, 16):
             files[re.sub(r".*obj_\w+/|.*/(?=lib)", "", file)][kind] += int(size, 16)
-    print("  program  tables+variables  ram only  file")
-    for file, c in sorted(files.items(), key=lambda f: -f[1]["rom"] - f[1]["data"])[:90]:
-        print(f"{c['rom']:9}{c['data']:18}{c['ram']:10}  {file}")
+    print("  program   tables      ram  file")
+    for file, c in sorted(files.items(), key=lambda f: -f[1]["program"] - f[1]["tables"])[:110]:
+        print(f"{c['program']:9}{c['tables']:9}{c['ram']:9}  {file}")
 
     listing = subprocess.run(["arm-none-eabi-objdump", "-d", elf], capture_output=True, text=True, check=True).stdout
     callers, where = collections.defaultdict(set), ""

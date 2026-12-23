@@ -56,7 +56,7 @@ def main() -> None:
     free = int(heap.group(1), 16) if heap else 0
     expect(free >= FREE_RAM, f"{free} bytes of RAM are free, at least {FREE_RAM}")
 
-    for name in ("malloc", "printf_", "__aeabi_dmul", "__aeabi_ddiv", "rand"):
+    for name in ("malloc", "printf_", "__aeabi_dadd", "__aeabi_dmul", "__aeabi_ddiv", "__aeabi_fdiv", "rand"):
         expect(name not in symbols, f"no {name}")
 
     print("\nThe largest parts:")

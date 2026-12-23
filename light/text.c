@@ -98,31 +98,26 @@ static const glyph glyphs[LIGHT_GLYPHS] = {
     {0x02, {0x1F, 0x1A, 0x13, 0x00, 0x00}}, /* Ё */
 };
 
-static uint8_t wide(const glyph *g) {
-    uint8_t n = 5;
+static int wide(const glyph *g) {
+    int n = 5;
     while (n && !g->columns[n - 1]) n--;
     return n ? n : 2;
 }
 
-static const glyph *letter(const light_facts *f, uint8_t place) {
-    return &glyphs[f->text[place] < LIGHT_GLYPHS ? f->text[place] : 0];
-}
-
-uint16_t light_text_width(const light_facts *f) {
-    uint16_t sum = 0;
-    for (uint8_t i = 0; i < f->length && i < LIGHT_TEXT; i++) sum += wide(letter(f, i)) + 1;
+int light_text_width(const light_facts *f) {
+    int sum = 0;
+    for (int i = 0; i < f->length; i++) sum += wide(&glyphs[f->text[i]]) + 1;
     return sum;
 }
 
-uint8_t light_text_column(const light_facts *f, uint16_t column) {
-    for (uint8_t i = 0; i < f->length && i < LIGHT_TEXT; i++) {
-        const glyph *g = letter(f, i);
-        uint8_t      n = wide(g);
-        if (column < n) return g->columns[column];
-        if (column == n) return 0;
+int light_text_column(const light_facts *f, int column) {
+    for (int i = 0; i < f->length; i++) {
+        const glyph *g = &glyphs[f->text[i]];
+        int          n = wide(g);
+        if (column <= n) return column < n ? g->columns[column] : 0;
         column -= n + 1;
     }
     return 0;
 }
 
-uint8_t light_text_morse(uint8_t glyph_number) { return glyph_number < LIGHT_GLYPHS ? glyphs[glyph_number].morse : 0; }
+int light_text_morse(int glyph_number) { return glyphs[glyph_number].morse; }

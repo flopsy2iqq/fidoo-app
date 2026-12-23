@@ -47,8 +47,8 @@ typedef struct {
     uint8_t caps;             /* Caps Lock */
     uint8_t lock;             /* the Win key is locked */
     uint8_t link;             /* 0 cable, 1 dongle, 2..4 Bluetooth */
-    uint8_t length;           /* of the text */
-    uint8_t text[LIGHT_TEXT]; /* numbers of glyphs, see text.c */
+    uint8_t length;           /* of the text, LIGHT_TEXT at most */
+    uint8_t text[LIGHT_TEXT]; /* numbers of glyphs below LIGHT_GLYPHS, see text.c */
 } light_facts;
 
 /* A picture painted by the user. It lies over a mode, which shows through where nothing is painted. */
@@ -60,7 +60,7 @@ typedef struct {
 } light_picture;
 
 typedef struct {
-    int16_t x, y, vx, vy; /* 1/32 of a step of the coordinates */
+    int32_t x, y, vx, vy; /* 1/32 of a step of the coordinates */
     uint8_t hue, life;
 } light_dot;
 
@@ -79,17 +79,17 @@ typedef struct {
     uint32_t pressed; /* `now` of the last key press */
     uint8_t key;      /* the last pressed key or LIGHT_NO_KEY */
     uint8_t busy;     /* how fast the user types, falls by itself */
-    uint8_t touch[LIGHT_KEYS]; /* 255 when a key goes down, then it falls to 0 within a second */
-    int16_t n[8];              /* every mode decides for itself what these four hold */
+    int32_t n[8];     /* every mode decides for itself what these four hold */
     uint8_t cells[LIGHT_CELLS], tints[LIGHT_CELLS];
     light_dot dots[LIGHT_DOTS];
+    uint8_t touch[LIGHT_CELLS]; /* 255 when a key goes down, then it falls to 0 within a second */
 } light_state;
 
 /* The same for the indicator. */
 typedef struct {
     uint8_t mode, fresh, busy, speed;
     uint32_t now, t, rest, next, seed, pressed;
-    int16_t n[4];
+    int32_t n[4];
     uint8_t level[LIGHT_LAMPS], tint[LIGHT_LAMPS];
 } light_lamp_state;
 

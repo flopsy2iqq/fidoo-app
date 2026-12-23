@@ -8,11 +8,18 @@ static const uint8_t quarter[65] = {
     121, 122, 122, 123, 124, 125, 125, 126, 126, 126, 127, 127, 127, 127,
 };
 
-uint8_t light_wave(uint8_t t) {
-    uint8_t part = t & 127;
-    uint8_t up   = quarter[part > 64 ? 128 - part : part];
-    return t < 128 ? 128 + up : 128 - up;
+uint8_t light_plus(int a, int b) { return light_clamp(a + b); }
+
+uint8_t light_clamp(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+
+int light_limit(int v, int top) { return v > top ? top : v < -top ? -top : v; }
+
+uint8_t light_wave(int t) {
+    int part = t & 127, up = quarter[part > 64 ? 128 - part : part];
+    return t & 128 ? 128 - up : 128 + up;
 }
+
+int light_swing(int t, int reach) { return (light_wave(t) - 128) * reach >> 7; }
 
 uint8_t light_shake(uint32_t *seed) {
     uint32_t n = *seed;
@@ -23,98 +30,106 @@ uint8_t light_shake(uint32_t *seed) {
     return (uint8_t)(n >> 11);
 }
 
-uint8_t light_hash(uint8_t a, uint8_t b) {
-    uint32_t n = (a * 0x9E3779B1u) ^ (b * 0x85EBCA77u);
+uint8_t light_random(light_state *s) { return light_shake(&s->seed); }
+
+uint8_t light_pick(light_state *s, int below) { return light_random(s) * below >> 8; }
+
+uint8_t light_hash(int a, int b) {
+    uint32_t n = ((a & 255) * 0x9E3779B1u) ^ ((b & 255) * 0x85EBCA77u);
     n ^= n >> 15;
     n *= 0x2C1B3C6Du;
     return (uint8_t)(n >> 24);
 }
 
 /* Slow at both ends, fast in the middle. */
-static uint8_t ease(uint8_t t) { return (uint8_t)((((uint32_t)t * t) >> 8) * (768 - 2 * t) >> 8); }
+static int ease(int t) { return (t * t >> 8) * (768 - 2 * t) >> 8; }
 
-static uint8_t between(uint8_t a, uint8_t b, uint8_t k) { return (uint8_t)(a + (b - a) * k / 256); }
+static int between(int a, int b, int k) { return a + ((b - a) * k >> 8); }
 
 uint8_t light_noise(uint32_t x, uint32_t y) {
-    uint8_t left = (uint8_t)(x >> 8), top = (uint8_t)(y >> 8);
-    uint8_t right = left + 1, low = top + 1;
-    uint8_t kx = ease((uint8_t)x), ky = ease((uint8_t)y);
-    uint8_t a = between(light_hash(left, top), light_hash(right, top), kx);
-    uint8_t b = between(light_hash(left, low), light_hash(right, low), kx);
-    return between(a, b, ky);
-}
-
-uint8_t light_sharp(uint8_t n) { return n <= 64 ? 0 : n >= 191 ? 255 : (uint8_t)((n - 64) * 2); }
-
-light_rgb light_hsv(uint8_t h, uint8_t s, uint8_t v) {
-    uint16_t place = (uint16_t)(h * 6);
-    uint8_t  part  = (uint8_t)place;
-    uint8_t  low   = scale(v, 255 - s);
-    uint8_t  down  = scale(v, 255 - scale(s, part));
-    uint8_t  up    = scale(v, 255 - scale(s, 255 - part));
-    switch (place >> 8) {
-        case 0: return (light_rgb){v, up, low};
-        case 1: return (light_rgb){down, v, low};
-        case 2: return (light_rgb){low, v, up};
-        case 3: return (light_rgb){low, down, v};
-        case 4: return (light_rgb){up, low, v};
-        default: return (light_rgb){v, low, down};
+    int left = (int)(x >> 8), kx = ease(x & 255), row[2];
+    for (int n = 0; n < 2; n++) {
+        int top = (int)(y >> 8) + n;
+        row[n]  = between(light_hash(left, top), light_hash(left + 1, top), kx);
     }
+    return between(row[0], row[1], ease(y & 255));
 }
 
-light_rgb light_glow(uint8_t heat, uint8_t hue) {
-    if (heat < 96) return light_hsv(hue, 255, (uint8_t)(heat * 5 / 2));
-    if (heat < 192) return light_hsv((uint8_t)(hue + (heat - 96) / 3), 255, 255);
-    return light_hsv(hue + 32, (uint8_t)(255 - (heat - 192) * 3), 255);
+uint8_t light_sharp(int n) { return light_clamp((n - 64) * 2); }
+
+ink light_hsv(int h, int s, int v) {
+    /* Where the greatest part of the colour and the middle one go, for every sixth of the circle. */
+    static const uint8_t great[6] = {0, 8, 8, 16, 16, 0}, middling[6] = {8, 0, 16, 8, 0, 16};
+    int place = (h & 255) * 6, sixth = place >> 8, part = place & 255, low, mid;
+    s &= 255;
+    v &= 255;
+    low = scale(v, 255 - s);
+    mid = scale(v, 255 - scale(s, sixth & 1 ? part : 255 - part));
+    return low * 0x010101u + ((ink)(v - low) << great[sixth]) + ((ink)(mid - low) << middling[sixth]);
 }
 
-light_rgb light_mix(light_rgb a, light_rgb b, uint8_t k) {
-    return (light_rgb){between(a.r, b.r, k), between(a.g, b.g, k), between(a.b, b.b, k)};
+ink light_chosen(const light_state *s, int turn, int v) { return light_hsv(s->look.hue + turn, s->look.sat, v); }
+
+ink light_glow(int heat, int hue) {
+    if (heat < 96) return light_hsv(hue, 255, heat * 5 / 2);
+    if (heat < 192) return light_hsv(hue + (heat - 96) / 3, 255, 255);
+    return light_hsv(hue + 32, 255 - (heat - 192) * 3, 255);
 }
 
-light_rgb light_sum(light_rgb a, light_rgb b) { return (light_rgb){plus(a.r, b.r), plus(a.g, b.g), plus(a.b, b.b)}; }
+/* Red and blue lie far enough apart to be counted together. */
+#define RED_BLUE 0xFF00FFu
+#define GREEN 0x00FF00u
 
-light_rgb light_dim(light_rgb c, uint8_t by) { return (light_rgb){scale(c.r, by), scale(c.g, by), scale(c.b, by)}; }
-
-uint8_t light_far(int16_t dx, int16_t dy) {
-    uint16_t a = bare(dx), b = bare(dy);
-    uint16_t d = a > b ? a + b * 3 / 8 : b + a * 3 / 8;
-    return d > 255 ? 255 : (uint8_t)d;
+ink light_mix(ink a, ink b, int k) {
+    ink rest = 256 - k;
+    return (((a & RED_BLUE) * rest + (b & RED_BLUE) * k) >> 8 & RED_BLUE) | (((a & GREEN) * rest + (b & GREEN) * k) >> 8 & GREEN);
 }
 
-uint8_t light_turn(int16_t dx, int16_t dy) {
-    uint16_t ax = bare(dx), ay = bare(dy);
-    uint8_t  a;
-    if (ax == 0 && ay == 0) return 0;
-    a = (uint8_t)(ax > ay ? ay * 32 / ax : 64 - ax * 32 / ay);
+ink light_sum(ink a, ink b) {
+    const ink top  = 0x808080;
+    ink       low  = (a & ~top) + (b & ~top);
+    ink       over = ((a & b) | ((a | b) & low)) & top;
+    return (low ^ ((a ^ b) & top)) | ((over << 1) - (over >> 7));
+}
+
+ink light_add(ink c, int h, int s, int v) { return light_sum(c, light_hsv(h, s, v)); }
+
+ink light_dim(ink c, int by) {
+    by++;
+    return ((c & RED_BLUE) * by >> 8 & RED_BLUE) | ((c & GREEN) * by >> 8 & GREEN);
+}
+
+ink light_take(const light_rgb *c) { return INK(c->r, c->g, c->b); }
+
+void light_give(light_rgb *out, ink c) {
+    out->r = (uint8_t)c;
+    out->g = (uint8_t)(c >> 8);
+    out->b = (uint8_t)(c >> 16);
+}
+
+uint8_t light_far(int dx, int dy) {
+    int a = bare(dx), b = bare(dy);
+    return light_clamp(a > b ? a + b * 3 / 8 : b + a * 3 / 8);
+}
+
+uint8_t light_turn(int dx, int dy) {
+    int ax = bare(dx), ay = bare(dy), a;
+    if (ax + ay == 0) return 0;
+    a = ax > ay ? ay * 32 / ax : 64 - ax * 32 / ay;
     if (dx < 0) a = 128 - a;
-    return dy < 0 ? (uint8_t)(0 - a) : a;
+    return (uint8_t)(dy < 0 ? -a : a);
 }
 
-static uint8_t away(spot k, int16_t x, int16_t y) {
-    int16_t dx = bare(k->x - x) - k->half;
-    return light_far(dx > 0 ? dx : 0, k->y - y);
-}
+static int away(spot k, int x, int y) { return light_far(most(bare(k->x - x) - k->half, 0), k->y - y); }
 
-uint8_t light_near(spot k, int16_t x, int16_t y, uint8_t slope) {
-    uint16_t lost = (uint16_t)(away(k, x, y) * slope);
-    return lost < 255 ? (uint8_t)(255 - lost) : 0;
-}
+uint8_t light_near(spot k, int x, int y, int slope) { return light_clamp(255 - away(k, x, y) * slope); }
 
-uint8_t light_ticks(uint32_t t, uint32_t *next, uint16_t every) {
-    uint8_t ticks = 0;
-    while ((int32_t)(t - *next) >= 0 && ticks < 8) {
-        *next += every;
-        ticks++;
-    }
-    if (ticks == 8) *next = t + every;
-    return ticks;
-}
+uint8_t light_near_dot(spot k, const light_dot *d, int slope) { return light_near(k, WHOLE(d->x), WHOLE(d->y), slope); }
 
-uint8_t light_nearest(const light_state *s, int16_t x, int16_t y) {
-    uint8_t best = 0, closest = 255;
-    for (uint8_t i = 0; i < s->board->keys; i++) {
-        uint8_t d = away(&s->board->spots[i], x, y);
+int light_nearest(const light_state *s, int x, int y) {
+    int best = 0, closest = 256;
+    for (int i = 0; i < s->board->keys; i++) {
+        int d = away(&s->board->spots[i], x, y);
         if (d < closest) {
             closest = d;
             best    = i;
@@ -123,8 +138,29 @@ uint8_t light_nearest(const light_state *s, int16_t x, int16_t y) {
     return best;
 }
 
-uint8_t light_cell(const uint8_t *cells, spot k) {
-    uint8_t v = 0;
-    for (uint8_t c = k->from; c <= k->to; c++) v = most(v, cells[CELL(k->row, c)]);
+void light_fly(light_dot *d) {
+    d->x += d->vx;
+    d->y += d->vy;
+}
+
+void light_fade(uint8_t *cells, int by) {
+    for (int i = 0; i < LIGHT_CELLS; i++) cells[i] = less(cells[i], by);
+}
+
+int light_ticks(uint32_t t, uint32_t *next, int every) {
+    int ticks = 0;
+    while ((int32_t)(t - *next) >= 0) {
+        if (++ticks > 8) {
+            *next = t + every;
+            return 8;
+        }
+        *next += every;
+    }
+    return ticks;
+}
+
+int light_cell(const uint8_t *cells, spot k) {
+    int v = 0;
+    for (int c = k->from; c <= k->to; c++) v = most(v, cells[CELL(k->row, c)]);
     return v;
 }
