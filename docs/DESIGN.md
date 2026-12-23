@@ -40,7 +40,7 @@ The interface is grey, with one white key in it. White marks what is chosen or m
 | Matrix | 5 × 14 | 6 × 16 | 6 × 16 |
 | Effects, with "off" | 39 | 46 | 46 |
 | Brightness limit | 255 | 160 | 200 |
-| Second light | underglow, 15 modes with "off" | logo, 6 modes with "off" | none |
+| Second light | underglow, 15 modes with "off" | indicator of three lights, 6 modes with "off" | none |
 
 The settings interface has HID usage page `FF60`, usage `61`, and 32-byte reports.
 

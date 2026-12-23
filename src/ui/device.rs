@@ -81,8 +81,8 @@ impl App {
                 }
             });
             muted(ui, tr(
-                "Влияет только на клавиши связи, сна и логотипа. Если не уверены, оставьте 2024: там на месте клавиши «Сон 2» стоит сброс памяти.",
-                "Only affects the connection, sleep and logo keys. If unsure, keep 2024: there a memory reset sits in place of “Sleep 2”.",
+                "Влияет только на клавиши связи, сна и индикатора. Если не уверены, оставьте 2024: там на месте клавиши «Сон 2» стоит сброс памяти.",
+                "Only affects the connection, sleep and indicator keys. If unsure, keep 2024: there a memory reset sits in place of “Sleep 2”.",
             ));
         }
     }

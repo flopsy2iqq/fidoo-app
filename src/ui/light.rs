@@ -214,7 +214,7 @@ impl App {
                     self.light.lamp = false;
                 }
                 let under = work.board.model == Model::Qk61V1;
-                let strip = if under { tr("Нижний свет", "Underglow") } else { tr("Логотип", "Logo") };
+                let strip = if under { tr("Нижний свет", "Underglow") } else { tr("Индикатор", "Indicator") };
                 if row.tab(ui, strip, self.light.lamp).clicked() {
                     self.light.lamp = true;
                 }

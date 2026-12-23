@@ -187,7 +187,7 @@ fn light_changes_reach_the_keyboard_at_once() {
     let (mut w, _store) = open(Model::Qk61V1, "ui-light");
     let before = app(&w).work().unwrap().draft.base().light.unwrap();
     click(&mut w, "Спокойные");
-    click(&mut w, "Один цвет");
+    click(&mut w, "Чистый цвет");
     let work = app(&w).work().unwrap();
     let after = work.draft.base().light.unwrap();
     assert_ne!(before.effect, after.effect);

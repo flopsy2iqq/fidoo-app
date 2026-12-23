@@ -17,7 +17,7 @@ No keyboard at hand? Any model can be opened as an example from the first screen
 
 ## What it does
 
-**Lighting.** 45 modes on the QK61 V2 and QK75, 38 on the QK61 V1. Each one has a live miniature, and brightness, speed and colour change on the keyboard right away. The QK61 V2 logo and the QK61 V1 underglow have settings of their own.
+**Lighting.** 45 modes on the QK61 V2 and QK75, 38 on the QK61 V1. Each one has a live miniature, and brightness, speed and colour change on the keyboard right away. The QK61 V2 indicator and the QK61 V1 underglow have settings of their own.
 
 ![Lighting page](docs/light.en.png)
 

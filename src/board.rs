@@ -37,7 +37,7 @@ pub struct Board {
     pub vendor_keys: &'static [&'static [Vendor]],
 }
 
-/// The separate light strip (the logo on V2, underglow on V1).
+/// The separate light: the indicator at the right edge of V2, the underglow of V1.
 pub struct Lamp {
     pub effects: &'static [(&'static str, &'static str)],
     pub max_brightness: u8,
@@ -103,21 +103,30 @@ pub enum Fx {
 pub enum FxGroup {
     Calm,
     Rainbow,
-    Waves,
+    Motion,
+    Nature,
+    Space,
+    Scenes,
+    Games,
     Typing,
-    Sparkle,
 }
 
 impl FxGroup {
-    pub const ALL: [FxGroup; 5] = [FxGroup::Calm, FxGroup::Rainbow, FxGroup::Waves, FxGroup::Typing, FxGroup::Sparkle];
+    pub const ALL: [FxGroup; 8] = {
+        use FxGroup::*;
+        [Calm, Rainbow, Motion, Nature, Space, Scenes, Games, Typing]
+    };
 
     pub fn name(self) -> &'static str {
         match self {
             FxGroup::Calm => tr("Спокойные", "Calm"),
             FxGroup::Rainbow => tr("Радуга", "Rainbow"),
-            FxGroup::Waves => tr("Волны", "Waves"),
+            FxGroup::Motion => tr("Движение", "Motion"),
+            FxGroup::Nature => tr("Стихии", "Elements"),
+            FxGroup::Space => tr("Космос", "Space"),
+            FxGroup::Scenes => tr("Сцены", "Scenes"),
+            FxGroup::Games => tr("Игры", "Games"),
             FxGroup::Typing => tr("От нажатий", "On key press"),
-            FxGroup::Sparkle => tr("Искры и дождь", "Sparks and rain"),
         }
     }
 }
@@ -126,54 +135,54 @@ impl Fx {
     pub fn name(self) -> &'static str {
         use Fx::*;
         match self {
-            Off => tr("Выключена", "Off"),
-            Solid => tr("Один цвет", "Solid colour"),
-            AlphasMods => tr("Буквы и модификаторы", "Letters and modifiers"),
-            GradientUpDown => tr("Градиент сверху вниз", "Gradient, top to bottom"),
-            GradientLeftRight => tr("Градиент слева направо", "Gradient, left to right"),
-            Breathing => tr("Дыхание", "Breathing"),
-            BandSat => tr("Светлая полоса", "Pale band"),
-            BandVal => tr("Яркая полоса", "Bright band"),
-            PinwheelSat => tr("Светлая вертушка", "Pale pinwheel"),
-            PinwheelVal => tr("Яркая вертушка", "Bright pinwheel"),
-            SpiralSat => tr("Светлая спираль", "Pale spiral"),
-            SpiralVal => tr("Яркая спираль", "Bright spiral"),
-            CycleAll => tr("Смена цвета", "Colour cycle"),
-            CycleLeftRight => tr("Радуга вбок", "Rainbow sideways"),
-            CycleUpDown => tr("Радуга вниз", "Rainbow downwards"),
-            CycleOutIn => tr("Радуга к центру", "Rainbow inwards"),
-            CycleOutInDual => tr("Две радуги к центру", "Twin rainbow inwards"),
-            Chevron => tr("Радужная стрела", "Rainbow chevron"),
-            CyclePinwheel => tr("Радужная вертушка", "Rainbow pinwheel"),
-            CycleSpiral => tr("Радужная спираль", "Rainbow spiral"),
-            DualBeacon => tr("Два маяка", "Dual beacon"),
-            RainbowBeacon => tr("Радужный маяк", "Rainbow beacon"),
-            RainbowPinwheels => tr("Радужные вертушки", "Rainbow pinwheels"),
-            Flower => tr("Цветок", "Flower"),
+            Off => tr("Выключено", "Off"),
+            Solid => tr("Чистый цвет", "Pure colour"),
+            AlphasMods => tr("Две зоны", "Two zones"),
+            GradientUpDown => tr("Горизонт", "Horizon"),
+            GradientLeftRight => tr("Перелив", "Drift"),
+            Breathing => tr("Дыхание", "Breath"),
+            BandSat => tr("Белый луч", "White beam"),
+            BandVal => tr("Сканер", "Scanner"),
+            PinwheelSat => tr("Турбина", "Turbine"),
+            PinwheelVal => tr("Лопасти", "Blades"),
+            SpiralSat => tr("Туманность", "Nebula"),
+            SpiralVal => tr("Воронка", "Vortex"),
+            CycleAll => tr("Хамелеон", "Chameleon"),
+            CycleLeftRight => tr("Спектр", "Spectrum"),
+            CycleUpDown => tr("Водопад", "Cascade"),
+            CycleOutIn => tr("Портал", "Portal"),
+            CycleOutInDual => tr("Два портала", "Twin portals"),
+            Chevron => tr("Стрела", "Arrowhead"),
+            CyclePinwheel => tr("Калейдоскоп", "Kaleidoscope"),
+            CycleSpiral => tr("Галактика", "Galaxy"),
+            DualBeacon => tr("Маяк", "Lighthouse"),
+            RainbowBeacon => tr("Призма", "Prism"),
+            RainbowPinwheels => tr("Шестерни", "Gears"),
+            Flower => tr("Бутон", "Bloom"),
             Raindrops => tr("Капли", "Raindrops"),
-            Jellybean => tr("Мармелад", "Jellybeans"),
-            HueBreathing => tr("Дыхание оттенком", "Hue breathing"),
+            Jellybean => tr("Мозаика", "Mosaic"),
+            HueBreathing => tr("Мираж", "Mirage"),
             HuePendulum => tr("Маятник", "Pendulum"),
-            HueWave => tr("Волна оттенка", "Hue wave"),
-            PixelFlow => tr("Поток пикселей", "Pixel flow"),
-            DigitalRain => tr("Цифровой дождь", "Digital rain"),
-            Heatmap => tr("Тепловая карта", "Typing heatmap"),
+            HueWave => tr("Зыбь", "Swell"),
+            PixelFlow => tr("Поток данных", "Data stream"),
+            DigitalRain => tr("Матрица", "Digital rain"),
+            Heatmap => tr("Тепловизор", "Thermal camera"),
             ReactiveSimple => tr("Вспышка", "Flash"),
-            Reactive => tr("Вспышка со сменой цвета", "Flash with colour shift"),
-            ReactiveWide => tr("Пятно", "Glow"),
-            ReactiveMultiWide => tr("Много пятен", "Many glows"),
-            ReactiveCross => tr("Крест", "Cross"),
-            ReactiveMultiCross => tr("Много крестов", "Many crosses"),
-            ReactiveNexus => tr("Лучи", "Rays"),
-            ReactiveMultiNexus => tr("Много лучей", "Many rays"),
-            Splash => tr("Радужный всплеск", "Rainbow splash"),
-            MultiSplash => tr("Радужные всплески", "Rainbow splashes"),
-            SolidSplash => tr("Всплеск", "Splash"),
-            SolidMultiSplash => tr("Всплески", "Splashes"),
-            Starlight => tr("Звёзды", "Starlight"),
-            StarlightDualHue => tr("Звёзды двух оттенков", "Two-hue starlight"),
-            StarlightDualSat => tr("Бледные звёзды", "Pale starlight"),
-            Riverflow => tr("Река", "River"),
+            Reactive => tr("Искра", "Spark"),
+            ReactiveWide => tr("Импульс", "Impulse"),
+            ReactiveMultiWide => tr("Канонада", "Barrage"),
+            ReactiveCross => tr("Прицел", "Crosshair"),
+            ReactiveMultiCross => tr("Перекрёстный огонь", "Crossfire"),
+            ReactiveNexus => tr("Разряд", "Discharge"),
+            ReactiveMultiNexus => tr("Цепная молния", "Chain lightning"),
+            Splash => tr("Радужное кольцо", "Prism ring"),
+            MultiSplash => tr("Карнавал", "Carnival"),
+            SolidSplash => tr("Круг на воде", "Ripple"),
+            SolidMultiSplash => tr("Ливень", "Downpour"),
+            Starlight => tr("Звёздное небо", "Night sky"),
+            StarlightDualHue => tr("Двойная звезда", "Binary star"),
+            StarlightDualSat => tr("Млечный Путь", "Milky Way"),
+            Riverflow => tr("Течение", "Current"),
         }
     }
 
@@ -183,16 +192,15 @@ impl Fx {
             Off | Solid | AlphasMods | GradientUpDown | GradientLeftRight | Breathing | HueBreathing | HuePendulum
             | HueWave => FxGroup::Calm,
             CycleAll | CycleLeftRight | CycleUpDown | CycleOutIn | CycleOutInDual | Chevron | CyclePinwheel
-            | CycleSpiral | RainbowBeacon | RainbowPinwheels | Flower => FxGroup::Rainbow,
-            BandSat | BandVal | PinwheelSat | PinwheelVal | SpiralSat | SpiralVal | DualBeacon | Riverflow => {
-                FxGroup::Waves
-            }
+            | CycleSpiral | RainbowBeacon | RainbowPinwheels | Flower | Jellybean => FxGroup::Rainbow,
+            BandSat | BandVal | PinwheelSat | PinwheelVal | SpiralSat | SpiralVal | DualBeacon | Riverflow
+            | PixelFlow => FxGroup::Motion,
+            Raindrops => FxGroup::Nature,
+            Starlight | StarlightDualHue | StarlightDualSat => FxGroup::Space,
+            DigitalRain => FxGroup::Scenes,
             Heatmap | ReactiveSimple | Reactive | ReactiveWide | ReactiveMultiWide | ReactiveCross
             | ReactiveMultiCross | ReactiveNexus | ReactiveMultiNexus | Splash | MultiSplash | SolidSplash
             | SolidMultiSplash => FxGroup::Typing,
-            Raindrops | Jellybean | PixelFlow | DigitalRain | Starlight | StarlightDualHue | StarlightDualSat => {
-                FxGroup::Sparkle
-            }
         }
     }
 
@@ -252,30 +260,31 @@ const FX_V1: &[Fx] = {
 };
 
 const LAMP_V2: &[(&str, &str)] = &[
-    ("Выключена", "Off"),
+    ("Выключено", "Off"),
+    ("Спектр", "Spectrum"),
     ("Волна", "Wave"),
-    ("Волна одного цвета", "Single-colour wave"),
-    ("Смена цвета", "Colour cycle"),
-    ("Дыхание", "Breathing"),
-    ("Один цвет", "Solid colour"),
+    ("Хамелеон", "Chameleon"),
+    ("Дыхание", "Breath"),
+    ("Чистый цвет", "Pure colour"),
 ];
 
+/// The first QK61 has the same few modes at several speeds, the spectrum also in both directions.
 const LAMP_V1: &[(&str, &str)] = &[
-    ("Выключена", "Off"),
-    ("Один цвет", "Solid colour"),
-    ("Дыхание 1", "Breathing 1"),
-    ("Дыхание 2", "Breathing 2"),
-    ("Дыхание 3", "Breathing 3"),
-    ("Дыхание 4", "Breathing 4"),
-    ("Смена цвета 1", "Colour cycle 1"),
-    ("Смена цвета 2", "Colour cycle 2"),
-    ("Смена цвета 3", "Colour cycle 3"),
-    ("Радуга 1", "Rainbow 1"),
-    ("Радуга 2", "Rainbow 2"),
-    ("Радуга 3", "Rainbow 3"),
-    ("Радуга 4", "Rainbow 4"),
-    ("Радуга 5", "Rainbow 5"),
-    ("Радуга 6", "Rainbow 6"),
+    ("Выключено", "Off"),
+    ("Чистый цвет", "Pure colour"),
+    ("Дыхание, глубокое", "Breath, deep"),
+    ("Дыхание, ровное", "Breath, even"),
+    ("Дыхание, частое", "Breath, quick"),
+    ("Дыхание, на бегу", "Breath, racing"),
+    ("Хамелеон, ленивый", "Chameleon, lazy"),
+    ("Хамелеон, бодрый", "Chameleon, lively"),
+    ("Хамелеон, шустрый", "Chameleon, swift"),
+    ("Спектр, плавный", "Spectrum, slow"),
+    ("Спектр, плавный назад", "Spectrum, slow back"),
+    ("Спектр, бодрый", "Spectrum, lively"),
+    ("Спектр, бодрый назад", "Spectrum, lively back"),
+    ("Спектр, вихрь", "Spectrum, whirl"),
+    ("Спектр, вихрь назад", "Spectrum, whirl back"),
 ];
 
 /// Actions CIDOO added to its firmware. Their numbers differ between firmware generations.
@@ -336,17 +345,17 @@ impl Vendor {
                 tr("Сброс настроек клавиатуры, сотрёт и раскладку", "Reset the keyboard, erases the keymap too"),
             ),
             Debounce => (tr("Дребезг", "Debounce"), tr("Защита от двойных срабатываний", "Double-press protection level")),
-            LampToggle => (tr("Лого", "Logo"), tr("Включить или выключить логотип", "Logo light on or off")),
-            LampNext => (tr("Лого +", "Logo +"), tr("Следующий эффект логотипа", "Next logo effect")),
-            LampPrev => (tr("Лого −", "Logo −"), tr("Предыдущий эффект логотипа", "Previous logo effect")),
-            LampHueUp => (tr("Л. цвет +", "L. hue +"), tr("Логотип: оттенок вперёд", "Logo: next hue")),
-            LampHueDown => (tr("Л. цвет −", "L. hue −"), tr("Логотип: оттенок назад", "Logo: previous hue")),
-            LampSatUp => (tr("Л. нас. +", "L. sat +"), tr("Логотип: насыщеннее", "Logo: more saturated")),
-            LampSatDown => (tr("Л. нас. −", "L. sat −"), tr("Логотип: бледнее", "Logo: paler")),
-            LampUp => (tr("Л. ярче", "L. up"), tr("Логотип: ярче", "Logo: brighter")),
-            LampDown => (tr("Л. темнее", "L. down"), tr("Логотип: темнее", "Logo: dimmer")),
-            LampFaster => (tr("Л. быстрее", "L. fast"), tr("Логотип: быстрее", "Logo: faster")),
-            LampSlower => (tr("Л. медл.", "L. slow"), tr("Логотип: медленнее", "Logo: slower")),
+            LampToggle => (tr("Инд.", "Ind."), tr("Включить или выключить индикатор", "Indicator light on or off")),
+            LampNext => (tr("Инд. +", "Ind. +"), tr("Следующий режим индикатора", "Next indicator mode")),
+            LampPrev => (tr("Инд. −", "Ind. −"), tr("Предыдущий режим индикатора", "Previous indicator mode")),
+            LampHueUp => (tr("И. цвет +", "I. hue +"), tr("Индикатор: оттенок вперёд", "Indicator: next hue")),
+            LampHueDown => (tr("И. цвет −", "I. hue −"), tr("Индикатор: оттенок назад", "Indicator: previous hue")),
+            LampSatUp => (tr("И. нас. +", "I. sat +"), tr("Индикатор: насыщеннее", "Indicator: more saturated")),
+            LampSatDown => (tr("И. нас. −", "I. sat −"), tr("Индикатор: бледнее", "Indicator: paler")),
+            LampUp => (tr("И. ярче", "I. up"), tr("Индикатор: ярче", "Indicator: brighter")),
+            LampDown => (tr("И. темнее", "I. down"), tr("Индикатор: темнее", "Indicator: dimmer")),
+            LampFaster => (tr("И. быстрее", "I. fast"), tr("Индикатор: быстрее", "Indicator: faster")),
+            LampSlower => (tr("И. медл.", "I. slow"), tr("Индикатор: медленнее", "Indicator: slower")),
         }
     }
 }
