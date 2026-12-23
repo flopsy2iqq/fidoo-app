@@ -331,7 +331,7 @@ static uint8_t look_at(uint8_t slot) {
         while (at < PICTURE_SIZE && all[at] == painted(slot, version, at)) at++;
         if (at == PICTURE_SIZE) return version;
     }
-    expect(!"a whole drawing");
+    failed("a drawing is neither the old nor the new one", __FILE__, __LINE__);
     return 0;
 }
 
@@ -341,7 +341,8 @@ typedef void run(int n);
 
 /* Returns false if the power failed on the way. */
 static bool plug_in(run *body, int n) {
-    int         status;
+    int status;
+    fflush(stdout); /* or the child prints the waiting lines once more */
     const pid_t child = fork();
     if (!child) {
         srand(n + 1);
