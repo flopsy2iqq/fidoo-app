@@ -43,6 +43,18 @@ jobs:
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo test --locked
       - run: cargo build --release --locked
+      # A screen that exists only in memory has to show the same picture as the readme, which was made on Windows.
+      - name: Open the window on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends xvfb xauth imagemagick libgl1-mesa-dri libglx-mesa0 libegl1 libxkbcommon-x11-0
+          xvfb-run -s "-screen 0 1400x1000x24" timeout 120 target/release/fidoo --lang ru \
+            --demo qk61-v2 --fidoo --page keys --select 48 --frame 220 --shot window.png
+          identify window.png docs/keys.png
+          compare -metric RMSE window.png docs/keys.png null: 2> difference.txt || true
+          cat difference.txt
+          awk -F '[()]' '{ exit !($2 != "" && $2 < 0.03) }' difference.txt
       - run: mkdir out && cp "target/release/${{ matrix.binary }}" "out/${{ matrix.file }}"
       - uses: actions/upload-artifact@v7
         with:
