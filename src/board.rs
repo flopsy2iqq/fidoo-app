@@ -1,0 +1,594 @@
+//! Built-in descriptions of the supported keyboards, so nobody has to load a JSON file.
+
+use crate::i18n::tr;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Model {
+    Qk61V1,
+    Qk61V2,
+    Qk75,
+}
+
+/// One physical key: its place in the switch matrix and on the desk (in key units).
+#[derive(Clone, Copy, Debug)]
+pub struct Key {
+    pub row: u8,
+    pub col: u8,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+}
+
+pub struct Board {
+    pub model: Model,
+    pub id: &'static str,
+    pub name: &'static str,
+    pub vid: u16,
+    pub pid: u16,
+    pub rows: u8,
+    pub cols: u8,
+    pub keys: Vec<Key>,
+    /// Matrix position of the key drawn as a round knob.
+    pub knob: Option<(u8, u8)>,
+    pub effects: &'static [Fx],
+    pub max_brightness: u8,
+    pub lamp: Option<Lamp>,
+    /// Vendor keycodes, one list per known firmware generation, newest last.
+    pub vendor_keys: &'static [&'static [Vendor]],
+}
+
+/// The separate light strip (the logo on V2, underglow on V1).
+pub struct Lamp {
+    pub effects: &'static [(&'static str, &'static str)],
+    pub max_brightness: u8,
+    pub max_speed: u8,
+}
+
+/// The shared 2.4 GHz receiver. It does not say which keyboard is paired with it.
+pub const DONGLE: (u16, u16) = (0x36B0, 0x3002);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fx {
+    Off,
+    Solid,
+    AlphasMods,
+    GradientUpDown,
+    GradientLeftRight,
+    Breathing,
+    BandSat,
+    BandVal,
+    PinwheelSat,
+    PinwheelVal,
+    SpiralSat,
+    SpiralVal,
+    CycleAll,
+    CycleLeftRight,
+    CycleUpDown,
+    CycleOutIn,
+    CycleOutInDual,
+    Chevron,
+    CyclePinwheel,
+    CycleSpiral,
+    DualBeacon,
+    RainbowBeacon,
+    RainbowPinwheels,
+    Flower,
+    Raindrops,
+    Jellybean,
+    HueBreathing,
+    HuePendulum,
+    HueWave,
+    PixelFlow,
+    DigitalRain,
+    Heatmap,
+    ReactiveSimple,
+    Reactive,
+    ReactiveWide,
+    ReactiveMultiWide,
+    ReactiveCross,
+    ReactiveMultiCross,
+    ReactiveNexus,
+    ReactiveMultiNexus,
+    Splash,
+    MultiSplash,
+    SolidSplash,
+    SolidMultiSplash,
+    Starlight,
+    StarlightDualHue,
+    StarlightDualSat,
+    Riverflow,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FxGroup {
+    Calm,
+    Rainbow,
+    Waves,
+    Typing,
+    Sparkle,
+}
+
+impl FxGroup {
+    pub const ALL: [FxGroup; 5] = [FxGroup::Calm, FxGroup::Rainbow, FxGroup::Waves, FxGroup::Typing, FxGroup::Sparkle];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FxGroup::Calm => tr("Спокойные", "Calm"),
+            FxGroup::Rainbow => tr("Радуга", "Rainbow"),
+            FxGroup::Waves => tr("Волны", "Waves"),
+            FxGroup::Typing => tr("От нажатий", "On key press"),
+            FxGroup::Sparkle => tr("Искры и дождь", "Sparks and rain"),
+        }
+    }
+}
+
+impl Fx {
+    pub fn name(self) -> &'static str {
+        use Fx::*;
+        match self {
+            Off => tr("Выключена", "Off"),
+            Solid => tr("Один цвет", "Solid colour"),
+            AlphasMods => tr("Буквы и модификаторы", "Letters and modifiers"),
+            GradientUpDown => tr("Градиент сверху вниз", "Gradient, top to bottom"),
+            GradientLeftRight => tr("Градиент слева направо", "Gradient, left to right"),
+            Breathing => tr("Дыхание", "Breathing"),
+            BandSat => tr("Светлая полоса", "Pale band"),
+            BandVal => tr("Яркая полоса", "Bright band"),
+            PinwheelSat => tr("Светлая вертушка", "Pale pinwheel"),
+            PinwheelVal => tr("Яркая вертушка", "Bright pinwheel"),
+            SpiralSat => tr("Светлая спираль", "Pale spiral"),
+            SpiralVal => tr("Яркая спираль", "Bright spiral"),
+            CycleAll => tr("Смена цвета", "Colour cycle"),
+            CycleLeftRight => tr("Радуга вбок", "Rainbow sideways"),
+            CycleUpDown => tr("Радуга вниз", "Rainbow downwards"),
+            CycleOutIn => tr("Радуга к центру", "Rainbow inwards"),
+            CycleOutInDual => tr("Две радуги к центру", "Twin rainbow inwards"),
+            Chevron => tr("Радужная стрела", "Rainbow chevron"),
+            CyclePinwheel => tr("Радужная вертушка", "Rainbow pinwheel"),
+            CycleSpiral => tr("Радужная спираль", "Rainbow spiral"),
+            DualBeacon => tr("Два маяка", "Dual beacon"),
+            RainbowBeacon => tr("Радужный маяк", "Rainbow beacon"),
+            RainbowPinwheels => tr("Радужные вертушки", "Rainbow pinwheels"),
+            Flower => tr("Цветок", "Flower"),
+            Raindrops => tr("Капли", "Raindrops"),
+            Jellybean => tr("Мармелад", "Jellybeans"),
+            HueBreathing => tr("Дыхание оттенком", "Hue breathing"),
+            HuePendulum => tr("Маятник", "Pendulum"),
+            HueWave => tr("Волна оттенка", "Hue wave"),
+            PixelFlow => tr("Поток пикселей", "Pixel flow"),
+            DigitalRain => tr("Цифровой дождь", "Digital rain"),
+            Heatmap => tr("Тепловая карта", "Typing heatmap"),
+            ReactiveSimple => tr("Вспышка", "Flash"),
+            Reactive => tr("Вспышка со сменой цвета", "Flash with colour shift"),
+            ReactiveWide => tr("Пятно", "Glow"),
+            ReactiveMultiWide => tr("Много пятен", "Many glows"),
+            ReactiveCross => tr("Крест", "Cross"),
+            ReactiveMultiCross => tr("Много крестов", "Many crosses"),
+            ReactiveNexus => tr("Лучи", "Rays"),
+            ReactiveMultiNexus => tr("Много лучей", "Many rays"),
+            Splash => tr("Радужный всплеск", "Rainbow splash"),
+            MultiSplash => tr("Радужные всплески", "Rainbow splashes"),
+            SolidSplash => tr("Всплеск", "Splash"),
+            SolidMultiSplash => tr("Всплески", "Splashes"),
+            Starlight => tr("Звёзды", "Starlight"),
+            StarlightDualHue => tr("Звёзды двух оттенков", "Two-hue starlight"),
+            StarlightDualSat => tr("Бледные звёзды", "Pale starlight"),
+            Riverflow => tr("Река", "River"),
+        }
+    }
+
+    pub fn group(self) -> FxGroup {
+        use Fx::*;
+        match self {
+            Off | Solid | AlphasMods | GradientUpDown | GradientLeftRight | Breathing | HueBreathing | HuePendulum
+            | HueWave => FxGroup::Calm,
+            CycleAll | CycleLeftRight | CycleUpDown | CycleOutIn | CycleOutInDual | Chevron | CyclePinwheel
+            | CycleSpiral | RainbowBeacon | RainbowPinwheels | Flower => FxGroup::Rainbow,
+            BandSat | BandVal | PinwheelSat | PinwheelVal | SpiralSat | SpiralVal | DualBeacon | Riverflow => {
+                FxGroup::Waves
+            }
+            Heatmap | ReactiveSimple | Reactive | ReactiveWide | ReactiveMultiWide | ReactiveCross
+            | ReactiveMultiCross | ReactiveNexus | ReactiveMultiNexus | Splash | MultiSplash | SolidSplash
+            | SolidMultiSplash => FxGroup::Typing,
+            Raindrops | Jellybean | PixelFlow | DigitalRain | Starlight | StarlightDualHue | StarlightDualSat => {
+                FxGroup::Sparkle
+            }
+        }
+    }
+
+    /// Whether the chosen colour changes anything in this effect.
+    pub fn uses_colour(self) -> bool {
+        use Fx::*;
+        !matches!(
+            self,
+            Off | CycleAll
+                | CycleLeftRight
+                | CycleUpDown
+                | CycleOutIn
+                | CycleOutInDual
+                | Chevron
+                | CyclePinwheel
+                | CycleSpiral
+                | RainbowBeacon
+                | RainbowPinwheels
+                | Flower
+                | Jellybean
+                | PixelFlow
+                | DigitalRain
+                | Heatmap
+                | Splash
+                | MultiSplash
+        )
+    }
+
+    pub fn is_animated(self) -> bool {
+        !matches!(self, Fx::Off | Fx::Solid | Fx::AlphasMods | Fx::GradientUpDown | Fx::GradientLeftRight)
+    }
+}
+
+/// Effect numbers used by the 36B0 firmware family (QK61 V2 and QK75).
+const FX_36B0: &[Fx] = {
+    use Fx::*;
+    &[
+        Off, Solid, AlphasMods, GradientUpDown, GradientLeftRight, Breathing, BandSat, BandVal, PinwheelSat,
+        PinwheelVal, SpiralSat, SpiralVal, CycleAll, CycleLeftRight, CycleUpDown, CycleOutIn, CycleOutInDual, Chevron,
+        CyclePinwheel, CycleSpiral, DualBeacon, RainbowBeacon, RainbowPinwheels, Flower, Raindrops, Jellybean,
+        HueBreathing, HuePendulum, HueWave, PixelFlow, DigitalRain, Reactive, ReactiveWide, ReactiveMultiWide,
+        ReactiveCross, ReactiveMultiCross, ReactiveNexus, ReactiveMultiNexus, Splash, MultiSplash, SolidSplash,
+        SolidMultiSplash, Starlight, StarlightDualHue, StarlightDualSat, Riverflow,
+    ]
+};
+
+/// Effect numbers used by the first QK61 (28E9:3008).
+const FX_V1: &[Fx] = {
+    use Fx::*;
+    &[
+        Off, Solid, GradientUpDown, GradientLeftRight, Breathing, BandSat, BandVal, PinwheelSat, PinwheelVal,
+        SpiralSat, SpiralVal, CycleAll, CycleLeftRight, CycleUpDown, CycleOutIn, CycleOutInDual, Chevron,
+        CyclePinwheel, CycleSpiral, DualBeacon, RainbowBeacon, RainbowPinwheels, HueBreathing, HuePendulum, HueWave,
+        Heatmap, DigitalRain, ReactiveSimple, Reactive, ReactiveWide, ReactiveMultiWide, ReactiveCross,
+        ReactiveMultiCross, ReactiveNexus, ReactiveMultiNexus, Splash, MultiSplash, SolidSplash, SolidMultiSplash,
+    ]
+};
+
+const LAMP_V2: &[(&str, &str)] = &[
+    ("Выключена", "Off"),
+    ("Волна", "Wave"),
+    ("Волна одного цвета", "Single-colour wave"),
+    ("Смена цвета", "Colour cycle"),
+    ("Дыхание", "Breathing"),
+    ("Один цвет", "Solid colour"),
+];
+
+const LAMP_V1: &[(&str, &str)] = &[
+    ("Выключена", "Off"),
+    ("Один цвет", "Solid colour"),
+    ("Дыхание 1", "Breathing 1"),
+    ("Дыхание 2", "Breathing 2"),
+    ("Дыхание 3", "Breathing 3"),
+    ("Дыхание 4", "Breathing 4"),
+    ("Смена цвета 1", "Colour cycle 1"),
+    ("Смена цвета 2", "Colour cycle 2"),
+    ("Смена цвета 3", "Colour cycle 3"),
+    ("Радуга 1", "Rainbow 1"),
+    ("Радуга 2", "Rainbow 2"),
+    ("Радуга 3", "Rainbow 3"),
+    ("Радуга 4", "Rainbow 4"),
+    ("Радуга 5", "Rainbow 5"),
+    ("Радуга 6", "Rainbow 6"),
+];
+
+/// Actions CIDOO added to its firmware. Their numbers differ between firmware generations.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Vendor {
+    Dongle,
+    Ble1,
+    Ble2,
+    Ble3,
+    Usb,
+    Battery,
+    WinLock,
+    SixKey,
+    ColourTest,
+    Sleep1,
+    Sleep2,
+    LightToggle,
+    FactoryReset,
+    Debounce,
+    LampToggle,
+    LampNext,
+    LampPrev,
+    LampHueUp,
+    LampHueDown,
+    LampSatUp,
+    LampSatDown,
+    LampUp,
+    LampDown,
+    LampFaster,
+    LampSlower,
+}
+
+impl Vendor {
+    /// Short text for the keycap and a full description.
+    pub fn text(self) -> (&'static str, &'static str) {
+        use Vendor::*;
+        match self {
+            Dongle => ("2.4G", tr("Перейти на донгл 2.4 ГГц", "Switch to the 2.4 GHz dongle")),
+            Ble1 => ("BT 1", tr("Перейти на Bluetooth, устройство 1", "Switch to Bluetooth device 1")),
+            Ble2 => ("BT 2", tr("Перейти на Bluetooth, устройство 2", "Switch to Bluetooth device 2")),
+            Ble3 => ("BT 3", tr("Перейти на Bluetooth, устройство 3", "Switch to Bluetooth device 3")),
+            Usb => ("USB", tr("Перейти на кабель", "Switch to the cable")),
+            Battery => (tr("Заряд", "Battery"), tr("Показать заряд лампами клавиш", "Show the charge on the key lights")),
+            WinLock => ("Win ×", tr("Запретить клавишу Win", "Lock the Win key")),
+            SixKey => ("NKRO", tr("Все клавиши сразу или только шесть", "All keys at once or six only")),
+            ColourTest => (tr("Тест", "Test"), tr("Проверка цветов подсветки", "Backlight colour test")),
+            Sleep1 => (
+                tr("Сон 1", "Sleep 1"),
+                tr("Сон, первая ступень (по описанию CIDOO)", "Primary sleep (as CIDOO describes it)"),
+            ),
+            Sleep2 => (
+                tr("Сон 2", "Sleep 2"),
+                tr("Сон, вторая ступень (по описанию CIDOO)", "Secondary sleep (as CIDOO describes it)"),
+            ),
+            LightToggle => (tr("Свет", "Light"), tr("Включить или выключить подсветку", "Backlight on or off")),
+            FactoryReset => (
+                tr("Сброс", "Reset"),
+                tr("Сброс настроек клавиатуры, сотрёт и раскладку", "Reset the keyboard, erases the keymap too"),
+            ),
+            Debounce => (tr("Дребезг", "Debounce"), tr("Защита от двойных срабатываний", "Double-press protection level")),
+            LampToggle => (tr("Лого", "Logo"), tr("Включить или выключить логотип", "Logo light on or off")),
+            LampNext => (tr("Лого +", "Logo +"), tr("Следующий эффект логотипа", "Next logo effect")),
+            LampPrev => (tr("Лого −", "Logo −"), tr("Предыдущий эффект логотипа", "Previous logo effect")),
+            LampHueUp => (tr("Л. цвет +", "L. hue +"), tr("Логотип: оттенок вперёд", "Logo: next hue")),
+            LampHueDown => (tr("Л. цвет −", "L. hue −"), tr("Логотип: оттенок назад", "Logo: previous hue")),
+            LampSatUp => (tr("Л. нас. +", "L. sat +"), tr("Логотип: насыщеннее", "Logo: more saturated")),
+            LampSatDown => (tr("Л. нас. −", "L. sat −"), tr("Логотип: бледнее", "Logo: paler")),
+            LampUp => (tr("Л. ярче", "L. up"), tr("Логотип: ярче", "Logo: brighter")),
+            LampDown => (tr("Л. темнее", "L. down"), tr("Логотип: темнее", "Logo: dimmer")),
+            LampFaster => (tr("Л. быстрее", "L. fast"), tr("Логотип: быстрее", "Logo: faster")),
+            LampSlower => (tr("Л. медл.", "L. slow"), tr("Логотип: медленнее", "Logo: slower")),
+        }
+    }
+}
+
+const VENDOR_V2_2024: &[Vendor] = {
+    use Vendor::*;
+    &[
+        Dongle, Ble1, Ble2, Ble3, Usb, Battery, WinLock, SixKey, LightToggle, FactoryReset, LampToggle, LampNext,
+        LampPrev, LampHueUp, LampHueDown, LampSatUp, LampSatDown, LampUp, LampDown, LampFaster, LampSlower,
+    ]
+};
+
+const VENDOR_V2_2026: &[Vendor] = {
+    use Vendor::*;
+    &[
+        Dongle, Ble1, Ble2, Ble3, Usb, Battery, WinLock, SixKey, Sleep1, Sleep2, LightToggle, Debounce, LampToggle,
+        LampNext, LampPrev, LampHueUp, LampHueDown, LampSatUp, LampSatDown, LampUp, LampDown, LampFaster, LampSlower,
+    ]
+};
+
+const VENDOR_QK75: &[Vendor] = {
+    use Vendor::*;
+    &[
+        Dongle, Ble1, Ble2, Ble3, Usb, Battery, WinLock, SixKey, ColourTest, Sleep1, Sleep2, Debounce, LightToggle,
+    ]
+};
+
+const VENDOR_V1: &[Vendor] = &[Vendor::Usb];
+
+/// Builds a row of keys laid side by side. Each entry is (matrix row, matrix column, width).
+fn lay(keys: &mut Vec<Key>, y: f32, mut x: f32, entries: impl IntoIterator<Item = (u8, u8, f32)>) {
+    for (row, col, w) in entries {
+        keys.push(Key { row, col, x, y, w });
+        x += w;
+    }
+}
+
+/// `count` keys of width 1 in matrix row `row`, starting at column `from`.
+fn units(row: u8, from: u8, count: u8) -> impl Iterator<Item = (u8, u8, f32)> {
+    (from..from + count).map(move |c| (row, c, 1.0))
+}
+
+fn qk61_v1() -> Vec<Key> {
+    let mut k = Vec::with_capacity(61);
+    lay(&mut k, 0.0, 0.0, units(0, 0, 13).chain([(0, 13, 2.0)]));
+    lay(&mut k, 1.0, 0.0, [(1, 0, 1.5)].into_iter().chain(units(1, 1, 12)).chain([(1, 13, 1.5)]));
+    lay(&mut k, 2.0, 0.0, [(2, 0, 1.75)].into_iter().chain(units(2, 1, 11)).chain([(2, 12, 2.25)]));
+    lay(&mut k, 3.0, 0.0, [(3, 0, 2.25)].into_iter().chain(units(3, 1, 10)).chain([(3, 11, 2.75)]));
+    lay(
+        &mut k,
+        4.0,
+        0.0,
+        [
+            (4, 0, 1.25),
+            (4, 1, 1.25),
+            (4, 2, 1.25),
+            (4, 3, 6.25),
+            (4, 4, 1.25),
+            (4, 5, 1.25),
+            (4, 6, 1.25),
+            (4, 7, 1.25),
+        ],
+    );
+    k
+}
+
+fn qk61_v2() -> Vec<Key> {
+    let mut k = Vec::with_capacity(61);
+    lay(&mut k, 0.0, 0.0, [(0, 0, 1.0)].into_iter().chain(units(1, 1, 12)).chain([(1, 13, 2.0)]));
+    lay(&mut k, 1.0, 0.0, [(2, 0, 1.5)].into_iter().chain(units(2, 1, 12)).chain([(2, 13, 1.5)]));
+    lay(&mut k, 2.0, 0.0, [(3, 0, 1.75)].into_iter().chain(units(3, 1, 11)).chain([(3, 13, 2.25)]));
+    lay(&mut k, 3.0, 0.0, [(4, 0, 2.25)].into_iter().chain(units(4, 2, 10)).chain([(4, 13, 2.75)]));
+    lay(
+        &mut k,
+        4.0,
+        0.0,
+        [
+            (5, 0, 1.25),
+            (5, 1, 1.25),
+            (5, 2, 1.25),
+            (5, 5, 6.25),
+            (5, 9, 1.25),
+            (5, 10, 1.25),
+            (5, 11, 1.25),
+            (5, 12, 1.25),
+        ],
+    );
+    k
+}
+
+fn qk75() -> Vec<Key> {
+    let mut k = Vec::with_capacity(82);
+    lay(&mut k, 0.0, 0.0, units(0, 0, 1));
+    lay(&mut k, 0.0, 1.25, units(0, 1, 4));
+    lay(&mut k, 0.0, 5.5, units(0, 5, 4));
+    lay(&mut k, 0.0, 9.75, units(0, 9, 4));
+    lay(&mut k, 0.0, 14.0, [(2, 14, 1.0), (0, 15, 1.0)]);
+    lay(&mut k, 1.25, 0.0, units(1, 0, 13).chain([(1, 13, 2.0), (2, 15, 1.0)]));
+    lay(&mut k, 2.25, 0.0, [(2, 0, 1.5)].into_iter().chain(units(2, 1, 12)).chain([(2, 13, 1.5), (3, 14, 1.0)]));
+    lay(&mut k, 3.25, 0.0, [(3, 0, 1.75)].into_iter().chain(units(3, 1, 11)).chain([(3, 13, 2.25), (3, 15, 1.0)]));
+    lay(
+        &mut k,
+        4.25,
+        0.0,
+        [(4, 0, 2.25)].into_iter().chain(units(4, 2, 10)).chain([(4, 13, 1.75), (4, 14, 1.0), (4, 15, 1.0)]),
+    );
+    lay(&mut k, 5.25, 0.0, [(5, 0, 1.25), (5, 1, 1.25), (5, 2, 1.25), (5, 5, 6.25), (5, 9, 1.25), (5, 10, 1.25)]);
+    lay(&mut k, 5.25, 13.0, units(5, 13, 3));
+    k
+}
+
+impl Board {
+    pub fn new(model: Model) -> Self {
+        match model {
+            Model::Qk61V1 => Board {
+                model,
+                id: "qk61-v1",
+                name: "CIDOO QK61 V1",
+                vid: 0x28E9,
+                pid: 0x3008,
+                rows: 5,
+                cols: 14,
+                keys: qk61_v1(),
+                knob: None,
+                effects: FX_V1,
+                max_brightness: 255,
+                lamp: Some(Lamp { effects: LAMP_V1, max_brightness: 255, max_speed: 255 }),
+                vendor_keys: &[VENDOR_V1],
+            },
+            Model::Qk61V2 => Board {
+                model,
+                id: "qk61-v2",
+                name: "CIDOO QK61 V2",
+                vid: 0x36B0,
+                pid: 0x3035,
+                rows: 6,
+                cols: 16,
+                keys: qk61_v2(),
+                knob: None,
+                effects: FX_36B0,
+                max_brightness: 160,
+                lamp: Some(Lamp { effects: LAMP_V2, max_brightness: 160, max_speed: 4 }),
+                vendor_keys: &[VENDOR_V2_2024, VENDOR_V2_2026],
+            },
+            Model::Qk75 => Board {
+                model,
+                id: "qk75",
+                name: "CIDOO QK75",
+                vid: 0x36B0,
+                pid: 0x30CC,
+                rows: 6,
+                cols: 16,
+                keys: qk75(),
+                knob: Some((0, 15)),
+                effects: FX_36B0,
+                max_brightness: 200,
+                lamp: None,
+                vendor_keys: &[VENDOR_QK75],
+            },
+        }
+    }
+
+    pub fn all() -> [Model; 3] {
+        [Model::Qk61V2, Model::Qk61V1, Model::Qk75]
+    }
+
+    pub fn by_usb_id(vid: u16, pid: u16) -> Option<Model> {
+        Self::all().into_iter().find(|m| {
+            let b = Board::new(*m);
+            (b.vid, b.pid) == (vid, pid)
+        })
+    }
+
+    pub fn by_id(id: &str) -> Option<Model> {
+        Self::all().into_iter().find(|m| Board::new(*m).id == id)
+    }
+
+    pub fn cells(&self) -> usize {
+        self.rows as usize * self.cols as usize
+    }
+
+    pub fn cell(&self, key: &Key) -> usize {
+        key.row as usize * self.cols as usize + key.col as usize
+    }
+
+    /// Size of the whole keyboard in key units.
+    pub fn size(&self) -> (f32, f32) {
+        self.keys.iter().fold((0.0, 0.0), |(w, h), k| (f32::max(w, k.x + k.w), f32::max(h, k.y + 1.0)))
+    }
+
+    pub fn effect(&self, number: u8) -> Fx {
+        self.effects.get(number as usize).copied().unwrap_or(Fx::Off)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_board_has_the_right_keys_and_no_shared_matrix_cells() {
+        for (model, count) in [(Model::Qk61V1, 61), (Model::Qk61V2, 61), (Model::Qk75, 82)] {
+            let b = Board::new(model);
+            assert_eq!(b.keys.len(), count, "{}", b.name);
+            let cells: HashSet<_> = b.keys.iter().map(|k| (k.row, k.col)).collect();
+            assert_eq!(cells.len(), count, "{} reuses a matrix cell", b.name);
+            assert!(b.keys.iter().all(|k| k.row < b.rows && k.col < b.cols), "{} leaves the matrix", b.name);
+        }
+    }
+
+    #[test]
+    fn rows_do_not_overlap() {
+        for model in Board::all() {
+            let b = Board::new(model);
+            for (i, a) in b.keys.iter().enumerate() {
+                for c in &b.keys[i + 1..] {
+                    let apart = a.y != c.y || a.x + a.w <= c.x + 0.001 || c.x + c.w <= a.x + 0.001;
+                    assert!(apart, "{}: {a:?} overlaps {c:?}", b.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn effect_numbers_match_the_vendor_lists() {
+        let v2 = Board::new(Model::Qk61V2);
+        assert_eq!(v2.effects.len(), 46);
+        assert_eq!(v2.effect(1), Fx::Solid);
+        assert_eq!(v2.effect(31), Fx::Reactive);
+        assert_eq!(v2.effect(45), Fx::Riverflow);
+        let v1 = Board::new(Model::Qk61V1);
+        assert_eq!(v1.effects.len(), 39);
+        assert_eq!(v1.effect(25), Fx::Heatmap);
+        assert_eq!(v1.effect(38), Fx::SolidMultiSplash);
+    }
+
+    #[test]
+    fn usb_ids_find_the_model() {
+        assert_eq!(Board::by_usb_id(0x36B0, 0x3035), Some(Model::Qk61V2));
+        assert_eq!(Board::by_usb_id(0x28E9, 0x3008), Some(Model::Qk61V1));
+        assert_eq!(Board::by_usb_id(0x36B0, 0x30CC), Some(Model::Qk75));
+        assert_eq!(Board::by_usb_id(DONGLE.0, DONGLE.1), None);
+    }
+}

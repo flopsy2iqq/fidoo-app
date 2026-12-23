@@ -1,0 +1,67 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            binary: fidoo.exe
+            file: fidoo-app-windows-x64.exe
+          # The oldest image keeps the file working on older distributions.
+          - os: ubuntu-22.04
+            binary: fidoo
+            file: fidoo-app-linux-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - run: mkdir out && cp "target/release/${{ matrix.binary }}" "out/${{ matrix.file }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.file }}
+          path: out/
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - name: Checksums and licences
+        run: |
+          (cd out && sha256sum fidoo-app-* > SHA256SUMS.txt)
+          {
+            echo "Fidoo App is built with these packages (name, version, licence):"
+            echo
+            cargo tree --locked -e normal --target all --prefix none --format '{p} ({l})' | sed 's/ (\*)$//' | sort -u
+            echo
+            echo "The Onest font:"
+            echo
+            cat assets/fonts/OFL.txt
+          } > out/THIRD-PARTY.txt
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --title "Fidoo App ${GITHUB_REF_NAME#v}" --notes-file docs/RELEASE.md --verify-tag

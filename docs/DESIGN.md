@@ -1,0 +1,51 @@
+# Design
+
+## Rules that must not be broken
+
+1. Connecting a keyboard only reads it.
+2. Every keymap or macro write starts with a backup file that is read back and compared. No backup, no write.
+3. Only changed keys are written, then the whole keymap is read again and compared.
+4. The commands for keymap reset (`06`), EEPROM reset (`0A`), bootloader (`0B`) and macro reset (`10`) are not implemented at all.
+5. Keycodes that erase the keyboard's memory are shown if a keymap has them, but never offered.
+6. The app does not flash firmware. It hands over a verified file and explains the steps.
+
+## Parts
+
+| File | Job |
+| --- | --- |
+| `board.rs` | The three keyboards: keys, effects, limits, vendor keycodes |
+| `keycodes.rs` | Keycodes as actions a person can read and search |
+| `via.rs` | The VIA raw HID protocol over a `Transport` |
+| `hid.rs` | Finding the keyboard and opening it |
+| `demo.rs` | A keyboard made of memory, for the example mode and the tests |
+| `worker.rs` | The only thread that talks to the keyboard |
+| `draft.rs` | What the keyboard has and what the user wants, kept apart |
+| `store.rs` | Backups, drafts, settings |
+| `macros.rs` | Macro steps and their byte format |
+| `effects.rs` | On-screen version of the light effects |
+| `factory.rs` | Download and check of the factory firmware |
+| `app.rs`, `ui/` | The window |
+
+The window never waits for the keyboard. It sends an `Order` to the worker and gets an `Event` back.
+
+## Look
+
+The interface is grey, with one white key in it. White marks what is chosen or matters most: the selected key, the active option, the main button. The only colours on the screen are those of the backlight. Legends sit in the corner of a key, as on the logo. Buttons are keys too: they sink when pressed.
+
+## Keyboards
+
+| | QK61 V1 | QK61 V2 | QK75 |
+| --- | --- | --- | --- |
+| USB id | `28E9:3008` | `36B0:3035` | `36B0:30CC` |
+| Matrix | 5 × 14 | 6 × 16 | 6 × 16 |
+| Effects, with "off" | 39 | 46 | 46 |
+| Brightness limit | 255 | 160 | 200 |
+| Second light | underglow, 15 modes with "off" | logo, 6 modes with "off" | none |
+
+The settings interface has HID usage page `FF60`, usage `61`, and 32-byte reports.
+
+The QK61 V2 exists with at least two firmware generations that share one USB id. Their vendor keycodes are numbered differently, so the user picks the generation. The older one is the default because in it the number of "secondary sleep" is a memory reset.
+
+## The 2.4 GHz dongle
+
+`36B0:3002` has the same settings interface as the keyboard, but with the factory firmware of the QK61 V2 it never answers on it: seven read commands were each sent six times to an awake keyboard, with no reply. The lock lamps do travel from the computer to the keyboard. Lighting one every ten seconds does not keep the keyboard awake: it went to sleep after about four minutes.

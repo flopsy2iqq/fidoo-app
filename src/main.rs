@@ -1,0 +1,55 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod board;
+mod demo;
+mod draft;
+mod effects;
+mod factory;
+mod hid;
+mod i18n;
+mod keycodes;
+mod macros;
+mod store;
+mod ui;
+mod via;
+mod worker;
+
+use app::{App, Page, Shot};
+use board::Board;
+use eframe::egui;
+use store::Store;
+
+fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().collect();
+    let after = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str);
+    let demo = after("--demo").and_then(Board::by_id);
+    let shot = after("--shot").map(|file| Shot {
+        file: file.into(),
+        page: match after("--page") {
+            Some("keys") => Page::Keys,
+            Some("macros") => Page::Macros,
+            Some("device") => Page::Device,
+            Some("about") => Page::About,
+            _ => Page::Light,
+        },
+        select: after("--select").and_then(|n| n.parse().ok()),
+        ask: args.iter().any(|a| a == "--ask"),
+    });
+    let store = if demo.is_some() { app::demo_store() } else { Store::open() };
+    let asked = after("--lang").map(|l| l == "ru").or(store.settings().russian);
+    i18n::set_russian(asked.unwrap_or_else(|| {
+        let system = sys_locale::get_locale().unwrap_or_default();
+        ["ru", "uk", "be", "kk"].iter().any(|l| system.starts_with(l))
+    }));
+
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")).unwrap_or_default();
+    let window = egui::ViewportBuilder::default()
+        .with_title("Fidoo App")
+        .with_app_id("fidoo-app")
+        .with_icon(icon)
+        .with_inner_size([1160.0, 820.0])
+        .with_min_inner_size([1000.0, 700.0]);
+    let options = eframe::NativeOptions { viewport: window, ..Default::default() };
+    eframe::run_native("Fidoo App", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx, store, demo, shot)))))
+}

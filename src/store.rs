@@ -1,0 +1,132 @@
+//! Files the app keeps: backups, the last seen keyboard, unfinished edits and settings.
+
+use crate::draft::{Edits, Snapshot};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Settings {
+    pub russian: Option<bool>,
+    /// `Board::id` of the keyboard seen last.
+    pub keyboard: Option<String>,
+    /// The QK61 V2 has the 2026 firmware with another set of vendor keys.
+    pub new_firmware: bool,
+}
+
+#[derive(Clone)]
+pub struct Store {
+    dir: PathBuf,
+}
+
+pub struct Backup {
+    pub path: PathBuf,
+    pub date: String,
+}
+
+impl Store {
+    /// A `fidoo-data` folder next to the program wins, so the app can live on a flash drive.
+    pub fn open() -> Self {
+        let portable = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("fidoo-data")));
+        let dir = portable.filter(|p| p.is_dir()).unwrap_or_else(|| user_data().join("fidoo-app"));
+        Store { dir }
+    }
+
+    pub fn at(dir: PathBuf) -> Self {
+        Store { dir }
+    }
+
+    pub fn settings(&self) -> Settings {
+        read(&self.dir.join("settings.json")).unwrap_or_default()
+    }
+
+    pub fn save_settings(&self, s: &Settings) -> io::Result<()> {
+        write(&self.dir.join("settings.json"), s)
+    }
+
+    pub fn last_seen(&self, keyboard: &str) -> Option<Snapshot> {
+        read(&self.dir.join(format!("{keyboard}.json"))).ok()
+    }
+
+    pub fn remember(&self, s: &Snapshot) -> io::Result<()> {
+        write(&self.dir.join(format!("{}.json", s.keyboard)), s)
+    }
+
+    pub fn edits(&self, keyboard: &str) -> Edits {
+        read(&self.dir.join(format!("{keyboard}-edits.json"))).unwrap_or_default()
+    }
+
+    pub fn save_edits(&self, keyboard: &str, e: &Edits) -> io::Result<()> {
+        write(&self.dir.join(format!("{keyboard}-edits.json")), e)
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn backup_dir(&self) -> PathBuf {
+        self.dir.join("backups")
+    }
+
+    /// Writes a new backup file and reads it back. Existing files are never replaced.
+    pub fn backup(&self, s: &Snapshot) -> io::Result<PathBuf> {
+        let stamp: String = s.date.chars().map(|c| if c.is_ascii_digit() { c } else { '-' }).collect();
+        let mut free = (1..1000).map(|n| {
+            let suffix = if n == 1 { String::new() } else { format!("-{n}") };
+            self.backup_dir().join(format!("{}_{stamp}{suffix}.json", s.keyboard))
+        });
+        let path = free.find(|p| !p.exists()).ok_or(io::ErrorKind::AlreadyExists)?;
+        write(&path, s)?;
+        if read::<Snapshot>(&path)? != *s {
+            return Err(io::Error::other("backup differs from the keyboard"));
+        }
+        Ok(path)
+    }
+
+    /// Newest first.
+    pub fn backups(&self, keyboard: &str) -> Vec<Backup> {
+        let files = fs::read_dir(self.backup_dir()).into_iter().flatten().flatten().map(|e| e.path());
+        let mut list: Vec<Backup> = files
+            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&format!("{keyboard}_"))))
+            .filter_map(|path| read::<Snapshot>(&path).ok().map(|s| Backup { path, date: s.date }))
+            .collect();
+        list.sort_by(|a, b| (&b.date, &b.path).cmp(&(&a.date, &a.path)));
+        list
+    }
+}
+
+fn user_data() -> PathBuf {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let known = if cfg!(windows) {
+        var("APPDATA")
+    } else {
+        var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share")))
+    };
+    known.unwrap_or_else(std::env::temp_dir)
+}
+
+pub fn read<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+/// Writes to a neighbour file first, so a crash cannot leave a half-written one.
+pub fn write<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let temp = path.with_extension("tmp");
+    fs::write(&temp, serde_json::to_vec(value)?)?;
+    fs::rename(&temp, path)
+}
+
+pub fn now() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+#[cfg(test)]
+pub fn temporary(name: &str) -> Store {
+    let dir = std::env::temp_dir().join(format!("fidoo-test-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    Store::at(dir)
+}

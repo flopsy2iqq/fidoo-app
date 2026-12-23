@@ -1,0 +1,172 @@
+//! A keyboard made of memory. It answers the same packets as the real one and backs both
+//! `fidoo --demo` and the tests, so nothing has to be tried out on somebody's keyboard first.
+
+use crate::board::{Board, Model};
+use crate::via::{PACKET, Result, Transport};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub struct Memory {
+    pub cols: u8,
+    pub layers: Vec<Vec<u16>>,
+    pub knob: Vec<[u16; 2]>,
+    pub light: [[u8; 2]; 32],
+    pub macros: Vec<u8>,
+    pub writes: usize,
+    pub version: u16,
+}
+
+#[derive(Clone)]
+pub struct DemoKeyboard {
+    pub memory: Arc<Mutex<Memory>>,
+    replies: VecDeque<[u8; PACKET]>,
+}
+
+impl DemoKeyboard {
+    pub fn new(model: Model) -> Self {
+        let board = Board::new(model);
+        let mut light = [[0u8; 2]; 32];
+        light[3 * 4] = [130, 0];
+        light[3 * 4 + 1] = [17, 0];
+        light[3 * 4 + 2] = [110, 0];
+        light[3 * 4 + 3] = [150, 220];
+        light[2 * 4] = [120, 0];
+        light[2 * 4 + 1] = [1, 0];
+        light[2 * 4 + 2] = [2, 0];
+        light[2 * 4 + 3] = [20, 255];
+        let memory = Memory {
+            cols: board.cols,
+            layers: crate::keycodes::default_layers(&board),
+            knob: vec![[0x00AA, 0x00A9]; 4],
+            light,
+            macros: example_macros(),
+            writes: 0,
+            version: 12,
+        };
+        DemoKeyboard { memory: Arc::new(Mutex::new(memory)), replies: VecDeque::new() }
+    }
+}
+
+fn example_macros() -> Vec<u8> {
+    use crate::keycodes::{CTRL, SHIFT, WIN};
+    use crate::macros::{Step, encode};
+    let enter = Step::Tap { mods: 0, key: 0x28 };
+    let list = [
+        vec![Step::Tap { mods: CTRL | SHIFT, key: 0x29 }],
+        vec![Step::Text("Best regards,".into()), enter.clone()],
+        vec![Step::Tap { mods: WIN, key: 0x15 }, Step::Wait(250), Step::Text("calc".into()), enter],
+    ];
+    encode(&list, 512).unwrap_or_default()
+}
+
+fn at(channel: u8, id: u8) -> Option<usize> {
+    (matches!(channel, 2 | 3) && (1..=4).contains(&id)).then(|| channel as usize * 4 + id as usize - 1)
+}
+
+impl Transport for DemoKeyboard {
+    fn send(&mut self, p: &[u8; PACKET]) -> Result<()> {
+        let mut m = self.memory.lock().unwrap();
+        let mut r = *p;
+        let offset = u16::from_be_bytes([p[1], p[2]]) as usize;
+        let n = p[3].min(28) as usize;
+        match p[0] {
+            0x01 => r[1..3].copy_from_slice(&m.version.to_be_bytes()),
+            0x05 => {
+                let cell = p[2] as usize * m.cols as usize + p[3] as usize;
+                m.layers[p[1] as usize][cell] = u16::from_be_bytes([p[4], p[5]]);
+                m.writes += 1;
+            }
+            0x07 => match at(p[1], p[2]) {
+                Some(i) => m.light[i] = [p[3], p[4]],
+                None => r[0] = 0xFF,
+            },
+            0x08 => match at(p[1], p[2]) {
+                Some(i) => r[3..5].copy_from_slice(&m.light[i]),
+                None => r[0] = 0xFF,
+            },
+            0x09 => {}
+            0x0C => r[1] = 16,
+            0x0D => r[1..3].copy_from_slice(&(m.macros.len() as u16).to_be_bytes()),
+            0x0E => r[4..4 + n].copy_from_slice(&m.macros[offset..offset + n]),
+            0x0F => {
+                m.macros[offset..offset + n].copy_from_slice(&p[4..4 + n]);
+                m.writes += 1;
+            }
+            0x11 => r[1] = m.layers.len() as u8,
+            0x12 => {
+                let bytes: Vec<u8> = m.layers.iter().flatten().flat_map(|c| c.to_be_bytes()).collect();
+                r[4..4 + n].copy_from_slice(&bytes[offset..offset + n]);
+            }
+            0x14 => r[4..6].copy_from_slice(&m.knob[p[1] as usize][p[3] as usize].to_be_bytes()),
+            0x15 => {
+                m.knob[p[1] as usize][p[3] as usize] = u16::from_be_bytes([p[4], p[5]]);
+                m.writes += 1;
+            }
+            _ => r[0] = 0xFF,
+        }
+        drop(m);
+        self.replies.push_back(r);
+        Ok(())
+    }
+
+    fn receive(&mut self, _timeout: Duration) -> Result<Option<[u8; PACKET]>> {
+        Ok(self.replies.pop_front())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::via::{Error, Via};
+
+    fn via(model: Model) -> (Via, DemoKeyboard) {
+        let demo = DemoKeyboard::new(model);
+        (Via::new(Box::new(demo.clone())), demo)
+    }
+
+    #[test]
+    fn reading_everything_writes_nothing() {
+        for model in Board::all() {
+            let board = Board::new(model);
+            let (mut v, demo) = via(model);
+            assert_eq!(v.version().unwrap(), 12);
+            let layers = v.layer_count().unwrap() as usize;
+            let map = v.read_keymap(layers, board.cells()).unwrap();
+            assert_eq!(map, demo.memory.lock().unwrap().layers);
+            v.read_macros().unwrap();
+            v.light(3, 2).unwrap();
+            assert_eq!(demo.memory.lock().unwrap().writes, 0);
+        }
+    }
+
+    #[test]
+    fn writing_one_key_leaves_all_others_alone() {
+        let (mut v, demo) = via(Model::Qk61V2);
+        let before = demo.memory.lock().unwrap().layers.clone();
+        v.write_key(2, 4, 13, 0x1234).unwrap();
+        let after = demo.memory.lock().unwrap().layers.clone();
+        let cell = 4 * 16 + 13;
+        assert_eq!(after[2][cell], 0x1234);
+        let changed: usize =
+            before.iter().zip(&after).map(|(a, b)| a.iter().zip(b).filter(|(x, y)| x != y).count()).sum();
+        assert_eq!(changed, 1);
+    }
+
+    #[test]
+    fn macros_survive_a_round_trip_and_end_disarmed() {
+        let (mut v, demo) = via(Model::Qk75);
+        let mut data = vec![0u8; 512];
+        for (i, b) in data[..200].iter_mut().enumerate() {
+            *b = (i % 250) as u8 + 1;
+        }
+        v.write_macros(&data).unwrap();
+        assert_eq!(demo.memory.lock().unwrap().macros, data);
+    }
+
+    #[test]
+    fn unknown_channels_are_reported_as_unsupported() {
+        let (mut v, _demo) = via(Model::Qk75);
+        assert_eq!(v.light(0x10, 1), Err(Error::Unsupported));
+    }
+}
