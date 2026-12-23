@@ -3,7 +3,8 @@
  * - The modes of the light engine in light/, for the keys and for the indicator on the right.
  * - Drawings that the user paints key by key. They live in the flash memory.
  * - A channel for Fidoo App (0x46) next to the usual channels of VIA, see docs/PROTOCOL.md.
- * - The same requests through the 2.4 GHz dongle, so no cable is needed.
+ * - The same requests through the 2.4 GHz dongle, so no cable is needed. The dongle passes no data, so the lamps of the
+ *   locks carry the requests and media codes the answers.
  * - The user's own times after which the lights go out and the keyboard falls asleep.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -12,6 +13,7 @@
 #include <string.h>
 
 #include "common/rdmctmzt_common.h"
+#include "dynamic_keymap.h"
 #include "eeconfig.h"
 #include "eeprom.h"
 #include "nvm_dynamic_keymap.h"
@@ -579,107 +581,181 @@ static void rest(uint32_t now) {
 
 /* ------------------------------------------------------------------------------------------- the radio */
 
-/* The module collects the packets that Fidoo App sends to the dongle. A mark in its status tells that there are
- * some; then they are fetched one by one. The answers go back the same way. */
-#define FETCH 0x19
-#define ANSWER 0x18
-#define EMPTY 0xBB
+/* The wireless module passes no data of a program, neither to the keyboard nor back. What it does pass are the lamps of
+ * the three locks and the keys. So Fidoo App talks with the lamps, and the keyboard answers with media codes that mean
+ * nothing to a computer. docs/PROTOCOL.md describes both. */
 #define PACKET 32
-#define OUTBOX 2
+#define CODES 0x0110 /* the first of 64 numbers that the tables of USB leave free */
+#define TAKEN 0x08   /* the change of the lamps belongs to a message */
+#define HERE 0x3F    /* says without being asked that there is somebody to talk to */
+#define FAST 2       /* the time between two looks at the lamps during a talk, in ticks of 2 ms */
 
-static uint8_t           inbox[PACKET];
-static volatile bool     inbox_full;
-static uint8_t           outbox[OUTBOX][PACKET];
-static volatile uint8_t  outbox_first, outbox_count;
-static volatile bool     waiting;
-static volatile uint16_t quiet;      /* ticks of 2 ms since the last packet */
-static volatile bool     ours;       /* the frame on the way to the module is one of these */
-static volatile uint8_t  unanswered; /* requests in a row that the module did not understand: it may be too old */
+static volatile bool    talking;  /* the lamps carry a message and say nothing about the locks */
+static volatile uint8_t lit, locks; /* the lamps now, and as they were before the talk */
+static bool             called;
 
-/* Runs every 2 ms, after the keys had their turn. */
-void fidoo_radio(void) {
-    static uint8_t since_answer, since_fetch, stuck;
+static struct {
+    uint32_t heard;             /* when the lamps changed last */
+    uint16_t word;              /* two bytes travel as a number of six digits with the base seven */
+    uint8_t  digits, count;
+    uint8_t  lamps;             /* the last ones that were dealt with */
+    bool     begun, open;
+    uint8_t  bytes[2 + PACKET]; /* how many bytes, the bytes, their checksum */
+} in;
 
-    if (since_answer < 255) since_answer++;
-    if (since_fetch < 255) since_fetch++;
-    if (quiet < 1000) quiet++;
-    if (quiet > 500) waiting = false;
+static struct {
+    uint16_t at, left;          /* the next bit, and how many codes are left */
+    uint8_t  turn;
+    uint8_t  bytes[4 + PACKET]; /* how many bytes, the place of the first, the bytes, the checksum, nothing */
+} out;
 
-    if (Spi_Send_Recv_Flg) {
-        /* A frame that is never confirmed must not hold up the keys for ever. */
-        if (ours && ++stuck > 100) {
-            Spi_Send_Recv_Flg = 0;
-            unanswered += 4;
-            ours = waiting = false;
-        }
+/* Called from an interrupt with the lamps as the module tells them. Gives back the ones to show. */
+uint8_t fidoo_lamps(uint8_t lamps) {
+    if (!talking && ((lamps ^ lit) & 7) == 7 && Keyboard_Info.Key_Mode == QMK_2P4G_MODE) {
+        locks   = lit;
+        talking = true;
+    }
+    lit = lamps;
+    return talking ? locks : lamps;
+}
+
+static void send_code(uint16_t code) {
+    uint8_t report[] = {CON_REPORT_ID, code, code >> 8};
+    User_bluetooth_send_keyboard(report, sizeof report);
+}
+
+static void understand(void) {
+    const uint8_t length         = in.bytes[0];
+    uint8_t       packet[PACKET] = {0};
+    in.open                      = false;
+    if (in.bytes[1 + length] != checksum(0x5A, in.bytes, 1 + length)) return; /* the app will ask again */
+    memset(&in.bytes[1 + length], 0, PACKET - length);
+    memcpy(packet, &in.bytes[1], length);
+    raw_hid_receive(packet, PACKET);
+}
+
+/* Only that part of the answer travels which is not the same as in the question. */
+void fidoo_radio_answer(const uint8_t *data, uint8_t length) {
+    uint8_t first = 0, n = PACKET;
+    if (!in.begun || length != PACKET) return;
+    while (n && data[n - 1] == in.bytes[n]) n--;
+    while (first < n && data[first] == in.bytes[1 + first]) first++;
+    n -= first;
+    out.bytes[0] = n;
+    out.bytes[1] = first;
+    memcpy(&out.bytes[2], data + first, n);
+    out.bytes[2 + n] = checksum(0x5A, out.bytes, 2 + n);
+    out.bytes[3 + n] = 0;
+    out.at = out.turn = 0;
+    out.left          = ((3 + n) * 8 + 4) / 5;
+}
+
+static void talk(uint32_t now) {
+    static uint32_t gone;
+    const bool here = Keyboard_Info.Key_Mode == QMK_2P4G_MODE && Keyboard_Status.System_Connect_Status == KB_MODE_CONNECT_OK && !Keyboard_Status.System_Work_Status;
+    if (!here) {
+        gone   = now;
+        called = false;
+    } else if (!called && now - gone > 300) {
+        called = true;
+        send_code(CODES + HERE);
+        send_code(0);
+    }
+
+    if (!talking) return;
+    if (!in.begun) {
+        in.begun = true;
+        in.open  = false;
+        in.lamps = locks & 7;
+        in.heard = now;
+        out.left = 0;
+    } else if (!here || now - in.heard > 1000) {
+        in.begun     = false;
+        Spi_Interval = SPI_DELAY_RF_TIME;
+        talking      = false;
         return;
     }
-    stuck = 0;
-    ours  = false;
-    if (Keyboard_Info.Key_Mode != QMK_2P4G_MODE || Keyboard_Status.System_Work_Status) return;
-    if (!line_free() || !app_2g4_buffer_empty()) return;
-    if (Systick_Interval_Count + 2 >= Spi_Interval) return; /* the module's status is asked for next */
-
-    if (outbox_count && since_answer >= 15) {
-        g_es_spi_tx_buf[0] = USER_KEYBOARD_COMMAND;
-        g_es_spi_tx_buf[1] = USER_KEYBOARD_LENGTH;
-        g_es_spi_tx_buf[2] = ANSWER;
-        memcpy((void *)&g_es_spi_tx_buf[3], outbox[outbox_first], PACKET);
-        outbox_first = (outbox_first + 1) % OUTBOX;
-        outbox_count--;
-        since_answer      = 0;
-        ours              = true;
-        Spi_Send_Recv_Flg = 1;
-        Send_Key_Type     = SPI_NACK;
-        es_spi_send_recv_by_dma(USER_KEYBOARD_LENGTH, g_es_spi_rx_buf, g_es_spi_tx_buf);
-        memset((void *)&g_es_spi_tx_buf[3], 0, PACKET); /* other requests fill in their first bytes only */
-    } else if (waiting && !inbox_full && unanswered < 10 && since_fetch >= (quiet < 50 ? 2 : 10)) {
-        since_fetch = 0;
-        ours        = true;
-        unanswered++;
-        Spi_Ack_Send_Commad(FETCH);
+    const uint8_t lamps = lit & 7, change = lamps ^ in.lamps;
+    if (change) {
+        in.lamps = lamps;
+        in.heard = now;
+        if (in.open) {
+            in.word = in.word * 7 + change - 1;
+            in.digits++;
+        } else if (change == 7) {
+            in.open = true;
+            in.word = in.digits = in.count = 0;
+        }
+        send_code(CODES + lamps + (in.open ? TAKEN : 0));
+        if (in.open && in.digits == 6) {
+            in.bytes[in.count++] = in.word >> 8;
+            in.bytes[in.count++] = in.word;
+            in.word = in.digits = 0;
+            if (!in.bytes[0] || in.bytes[0] > PACKET) in.open = false;
+            else if (in.count >= 2 + in.bytes[0]) understand();
+        }
+    } else if (now - in.heard > 200) {
+        in.open = false;
     }
-}
 
-void fidoo_radio_waiting(void) {
-    waiting = true;
-    quiet   = 0;
-}
-
-void fidoo_radio_data(const uint8_t *data) {
-    unanswered = 0;
-    if (data[0] == EMPTY || inbox_full) return;
-    memcpy(inbox, data, PACKET);
-    __DMB();
-    inbox_full = true;
-    quiet      = 0;
-}
-
-void fidoo_radio_answer(const uint8_t *data, uint8_t length) {
-    __disable_irq();
-    if (outbox_count < OUTBOX && length == PACKET) {
-        memcpy(outbox[(outbox_first + outbox_count) % OUTBOX], data, PACKET);
-        outbox_count++;
+    /* A few codes at a time, so that the keys do not have to wait behind a long answer. */
+    while (out.left && (uint8_t)(app_2g4_data_rev + APP_2G4_BUF_CNT - app_2g4_data_send) % APP_2G4_BUF_CNT < 4) {
+        const uint8_t *const bytes = &out.bytes[out.at / 8];
+        out.turn ^= 0x20;
+        send_code(CODES + out.turn + ((bytes[0] << 8 | bytes[1]) >> (11 - out.at % 8) & 0x1F));
+        out.at += 5;
+        in.heard = now;
+        if (!--out.left) send_code(0);
     }
-    __enable_irq();
+
+    Spi_Interval = out.left ? SPI_DELAY_RF_TIME : FAST;
 }
 
 /* ------------------------------------------------------------------------------------- the talk with the app */
 
 #define CHANNEL 0x46
-enum { HELLO = 1, STATE, SLEEP, TEXT, OWN, PICTURE, LOADER, LAYER };
+enum { HELLO = 1, STATE, SLEEP, TEXT, OWN, PICTURE, LOADER, LAYER, DIGEST };
 
 #define TEXT_PART 27
 #define PICTURE_PART 25
+
+/* The usual CRC-32. */
+static uint32_t digest(uint32_t sum, const uint8_t *bytes, uint8_t size) {
+    while (size--) {
+        sum ^= *bytes++;
+        for (uint8_t bit = 0; bit < 8; bit++) sum = sum >> 1 ^ (sum & 1 ? 0xEDB88320 : 0);
+    }
+    return sum;
+}
+
+static uint32_t digest_all(void (*read)(uint16_t offset, uint16_t size, uint8_t *data), uint16_t size) {
+    uint32_t sum = 0xFFFFFFFF;
+    for (uint16_t at = 0; at < size; at += 4) {
+        uint8_t part[4];
+        read(at, sizeof part, part);
+        sum = digest(sum, part, sizeof part);
+    }
+    return ~sum;
+}
+
+static uint32_t digest_drawings(void) {
+    uint32_t sum = 0xFFFFFFFF;
+    for (uint8_t slot = 0; slot < SLOTS; slot++) {
+        if (drawn >> slot & 1) sum = digest(sum, slot == canvas_slot ? canvas.bytes : drawing(slot), PICTURE_SIZE);
+    }
+    return ~sum;
+}
+
+static bool tell_light(uint8_t channel, uint8_t id, uint8_t *v);
 
 static bool tell(uint8_t id, uint8_t *v) {
     switch (id) {
         case HELLO: {
             const uint32_t size    = image_size();
             const uint8_t  hello[] = {
-                1, 1, LIGHT_MODE_COUNT, LIGHT_LAMP_COUNT, LIGHT_MOTION_COUNT, SLOTS, FIDOO_YEAR, FIDOO_MONTH, FIDOO_DAY,
+                2, 1, LIGHT_MODE_COUNT, LIGHT_LAMP_COUNT, LIGHT_MOTION_COUNT, SLOTS, FIDOO_YEAR, FIDOO_MONTH, FIDOO_DAY,
                 /* for a look inside when something goes wrong */
-                BASE >> 12, storable, size, size >> 8, size >> 16, unanswered,
+                BASE >> 12, storable, size, size >> 8, size >> 16,
             };
             memcpy(v, hello, sizeof hello);
             return true;
@@ -719,6 +795,25 @@ static bool tell(uint8_t id, uint8_t *v) {
                 return true;
             }
             memcpy(&v[4], (slot == canvas_slot ? canvas.bytes : drawing(slot)) + at, n);
+            return true;
+        }
+        case DIGEST: {
+            /* Reading everything takes long through the dongle. This tells the app whether its copy is still right. */
+            const uint32_t sums[] = {
+                digest_all(dynamic_keymap_get_buffer, DYNAMIC_KEYMAP_LAYER_COUNT * MATRIX_ROWS * MATRIX_COLS * 2),
+                digest_all(dynamic_keymap_macro_get_buffer, dynamic_keymap_macro_get_buffer_size()),
+                digest_drawings(),
+            };
+            memcpy(v, sums, sizeof sums);
+            v += sizeof sums;
+            for (uint8_t channel = id_qmk_rgb_matrix_channel; channel >= id_qmk_rgblight_channel; channel--) {
+                for (uint8_t value = 1; value <= 4; value++) {
+                    uint8_t request[PACKET] = {id_custom_get_value, channel, value};
+                    if (!tell_light(channel, value, &request[3])) via_custom_value_command(request, PACKET);
+                    *v++ = request[3];
+                    if (value == 4) *v++ = request[4];
+                }
+            }
             return true;
         }
         default:
@@ -863,13 +958,7 @@ bool pre_process_record_kb(uint16_t keycode, keyrecord_t *record) {
 
 void housekeeping_task_kb(void) {
     const uint32_t now = timer_read32();
-    if (inbox_full && outbox_count < OUTBOX) {
-        uint8_t packet[PACKET];
-        memcpy(packet, inbox, PACKET);
-        __DMB();
-        inbox_full = false;
-        raw_hid_receive(packet, PACKET);
-    }
+    talk(now);
     if (save_due && (int32_t)(now - save_at) >= 0) {
         save_due = false;
         eeconfig_force_flush_rgb_matrix();
@@ -929,8 +1018,8 @@ void fidoo_start(void) {
 void fidoo_awake(void) {
     touched = timer_read32();
     asked = refused = overdue = unlit = false;
-    waiting = ours = inbox_full = false;
-    outbox_count = unanswered = 0;
+    talking = called = in.begun = false;
+    out.left = 0;
 }
 
 /* Everything back to how it was in the beginning, only the drawings stay. */

@@ -94,9 +94,8 @@ Keyboard_Info_t   Keyboard_Info;
 Keyboard_Status_t Keyboard_Status;
 bool              Init_Spi_Power_Up;
 volatile uint8_t  Spi_Send_Recv_Flg;
-uint8_t           Send_Key_Type, Logo_Led_Count, es_stdby_pin_state;
-uint16_t          Spi_Interval = 100, Systick_Interval_Count;
-uint8_t           g_es_spi_tx_buf[64], g_es_spi_rx_buf[64];
+uint8_t           Logo_Led_Count, es_stdby_pin_state;
+uint16_t          Spi_Interval = SPI_DELAY_RF_TIME, Systick_Interval_Count;
 rgb_led_t         rgb_matrix_ws2812_array[RGB_MATRIX_LED_COUNT];
 
 static bool powered = true;
@@ -161,6 +160,19 @@ void            eeconfig_force_flush_rgb_matrix(void) {}
 static uint16_t keymap[DYNAMIC_KEYMAP_LAYER_COUNT][MATRIX_ROWS][MATRIX_COLS];
 uint16_t        nvm_dynamic_keymap_read_keycode(uint8_t layer, uint8_t row, uint8_t column) { return keymap[layer][row][column]; }
 void            nvm_dynamic_keymap_update_keycode(uint8_t layer, uint8_t row, uint8_t column, uint16_t keycode) { keymap[layer][row][column] = keycode; }
+void            dynamic_keymap_get_buffer(uint16_t offset, uint16_t size, uint8_t *data) {
+    for (; size--; offset++) *data++ = (&keymap[0][0][0])[offset / 2] >> (offset % 2 ? 0 : 8);
+}
+static uint8_t macros[333];
+uint16_t       dynamic_keymap_macro_get_buffer_size(void) { return sizeof macros; }
+void           dynamic_keymap_macro_get_buffer(uint16_t offset, uint16_t size, uint8_t *data) {
+    for (; size--; offset++) *data++ = offset < sizeof macros ? macros[offset] : 0;
+}
+void via_custom_value_command(uint8_t *data, uint8_t length) {
+    expect(data[0] == id_custom_get_value);
+    data[3] = data[1] * 16 + data[2];
+    if (data[2] == 4) data[4] = 0xA0 + data[1];
+}
 
 #include "../qk61/fidoo.c"
 
@@ -168,72 +180,56 @@ const struct led_config g_led_config = {{{0, 1, 2, 3}, {14, 15, 16, 255}, {28}, 
 
 /* --------------------------------------------------------------------------------------- the wireless module */
 
+/* It tells the keyboard how the lamps are, and it takes one report of the keyboard in every tick. */
 static struct {
-    enum { MODERN, OLD, DEAF } kind; /* knows the requests of Fidoo, answers without data, never answers */
     enum { SLEEPS, REFUSES } night;
-    uint8_t  in[16][PACKET], out[PACKET];
-    unsigned in_first, in_count, outs, fetches, asked_to_sleep;
-    uint8_t  command;
+    bool     deaf;
+    uint8_t  lamps; /* as the computer wants them */
+    uint8_t  ring[APP_2G4_BUF_CNT][3];
+    uint16_t codes[8192];
+    unsigned heard, read, looks, asked_to_sleep, keys;
 } module;
 
-#define GO_TO_SLEEP 0x55 /* any number that Fidoo does not use */
-
-void es_spi_send_recv_by_dma(uint32_t size, uint8_t *to, uint8_t *from) {
-    expect(size == 64 && Spi_Send_Recv_Flg);
-    expect(from[0] == USER_KEYBOARD_COMMAND && from[1] == USER_KEYBOARD_LENGTH);
-    module.command = from[2];
-    if (from[2] == ANSWER) {
-        memcpy(module.out, &from[3], PACKET);
-        module.outs++;
-        return;
-    }
-    for (int i = 3; i < 64; i++) expect(!from[i]);
-    if (from[2] == FETCH) module.fetches++;
-    if (from[2] == GO_TO_SLEEP) module.asked_to_sleep++;
-}
-uint8_t Spi_Ack_Send_Commad(uint8_t command) {
-    expect(!Init_Spi_Power_Up);
-    if (Spi_Send_Recv_Flg) return 1;
-    Spi_Send_Recv_Flg  = 1;
-    Send_Key_Type      = SPI_ACK;
-    g_es_spi_tx_buf[0] = USER_KEYBOARD_COMMAND;
-    g_es_spi_tx_buf[1] = USER_KEYBOARD_LENGTH;
-    g_es_spi_tx_buf[2] = command;
-    es_spi_send_recv_by_dma(64, g_es_spi_rx_buf, g_es_spi_tx_buf);
-    return 0;
-}
-uint8_t app_2g4_buffer_empty(void) { return 1; }
-
-/* The module has dealt with the frame. */
-static void module_answers(void) {
-    if (!Spi_Send_Recv_Flg || module.kind == DEAF) return;
-    Spi_Send_Recv_Flg = 0;
-    if (module.command == FETCH && module.kind == MODERN) {
-        uint8_t data[61] = {EMPTY};
-        if (module.in_count) {
-            memcpy(data, module.in[module.in_first], PACKET);
-            module.in_first = (module.in_first + 1) % 16;
-            module.in_count--;
-        }
-        fidoo_radio_data(data);
-    }
-    if (module.command == GO_TO_SLEEP && module.night == SLEEPS) Keyboard_Status.System_Sleep_Mode = 1;
-    if (module.command == GO_TO_SLEEP && module.night == REFUSES) {
-        Keyboard_Status.System_Work_Status = 0;
-        fidoo_sleep_refused();
-    }
-    module.command = 0;
+volatile uint8_t app_2g4_data_send, app_2g4_data_rev;
+uint8_t app_2g4_buffer_empty(void) { return app_2g4_data_rev == app_2g4_data_send; }
+void User_bluetooth_send_keyboard(uint8_t *report, uint32_t length) {
+    const uint8_t next = (app_2g4_data_rev + 1) % APP_2G4_BUF_CNT;
+    expect(length == 3 && next != app_2g4_data_send); /* a full ring would lose keys */
+    memcpy(module.ring[app_2g4_data_rev], report, 3);
+    app_2g4_data_rev = next;
 }
 
 /* The timer interrupt of the port, every 2 ms. */
 static void tick(void) {
-    module_answers();
+    if (Keyboard_Info.Key_Mode != QMK_USB_MODE && !module.deaf && !Init_Spi_Power_Up) {
+        if (Spi_Send_Recv_Flg) { /* the module has dealt with the wish to sleep */
+            Spi_Send_Recv_Flg = 0;
+            if (module.night == SLEEPS) {
+                Keyboard_Status.System_Sleep_Mode = 1;
+            } else {
+                Keyboard_Status.System_Work_Status = 0;
+                fidoo_sleep_refused();
+            }
+        } else if (Keyboard_Status.System_Work_Status && !Keyboard_Status.System_Sleep_Mode) {
+            Spi_Send_Recv_Flg = 1;
+            module.asked_to_sleep++;
+        } else if (!app_2g4_buffer_empty()) {
+            const uint8_t *const report = module.ring[app_2g4_data_send];
+            if (report[0] == CON_REPORT_ID) module.codes[module.heard++ % 8192] = report[1] | report[2] << 8;
+            else expect(report[1] == (uint8_t)module.keys++);
+            app_2g4_data_send = (app_2g4_data_send + 1) % APP_2G4_BUF_CNT;
+        }
+    } else if (Keyboard_Status.System_Work_Status && !Keyboard_Status.System_Sleep_Mode && !Spi_Send_Recv_Flg) {
+        Spi_Send_Recv_Flg = 1;
+        module.asked_to_sleep++;
+    }
     if (++Systick_Interval_Count >= Spi_Interval) {
         Systick_Interval_Count = 0;
-        if (module.in_count && module.kind != DEAF) fidoo_radio_waiting();
+        if (!module.deaf && !Keyboard_Status.System_Work_Status) {
+            module.looks++;
+            Keyboard_Status.System_Led_Status = fidoo_lamps(module.lamps);
+        }
     }
-    if (Keyboard_Status.System_Work_Status && !Keyboard_Status.System_Sleep_Mode) Spi_Ack_Send_Commad(GO_TO_SLEEP);
-    fidoo_radio();
 }
 
 /* ------------------------------------------------------------------------------------------ time and the user */
@@ -283,16 +279,61 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
     raw_hid_send(data, length);
 }
 
+/* The app behind the dongle: it changes the lamps and listens for the codes, as src/lamps.rs does. */
+static int next_code(uint32_t ms) {
+    for (; ms--; live(1)) {
+        while (module.read < module.heard) {
+            const uint16_t code = module.codes[module.read++ % 8192];
+            if (code >= CODES && code < CODES + 64) return code - CODES;
+            expect(!code);
+        }
+    }
+    return -1;
+}
+static bool show(uint8_t lamps, uint8_t taken) {
+    module.lamps = lamps;
+    return next_code(150) == lamps + taken;
+}
+static bool say(const uint8_t *bytes, uint8_t size) {
+    uint8_t message[PACKET + 3] = {0};
+    while (size && !bytes[size - 1]) size--;
+    message[0] = size;
+    memcpy(&message[1], bytes, size);
+    message[1 + size] = checksum(0x5A, message, 1 + size);
+    if (!show(module.lamps ^ 7, TAKEN)) return false;
+    for (int i = 0; i < size + 2; i += 2) {
+        const uint16_t word = message[i] << 8 | message[i + 1];
+        for (int power = 16807; power; power /= 7) {
+            if (!show(module.lamps ^ (word / power % 7 + 1), TAKEN)) return false;
+        }
+    }
+    return true;
+}
+static bool listen(uint8_t *to) {
+    uint32_t bits = 0;
+    uint8_t  held = 0, turn = 0x20, count = 0, bytes[PACKET + 8] = {0};
+    while (count < 2 || count < bytes[0] + 3) {
+        const int code = next_code(700);
+        if (code < 0) return false;
+        expect((code & 0x20) == turn && count < sizeof bytes);
+        turn ^= 0x20;
+        bits = bits << 5 | (code & 0x1F);
+        if ((held += 5) >= 8) bytes[count++] = bits >> (held -= 8);
+    }
+    expect(bytes[0] + bytes[1] <= PACKET && bytes[2 + bytes[0]] == checksum(0x5A, bytes, 2 + bytes[0]));
+    memcpy(to + bytes[1], &bytes[2], bytes[0]);
+    return true;
+}
+
 /* A request of the app and the answer to it, through the cable or through the dongle. */
 static const uint8_t *ask(const uint8_t *bytes, size_t size) {
     uint8_t packet[PACKET] = {0};
     memcpy(packet, bytes, size);
     if (Keyboard_Info.Key_Mode == QMK_2P4G_MODE) {
-        const unsigned before = module.outs;
-        memcpy(module.in[(module.in_first + module.in_count++) % 16], packet, PACKET);
-        for (int ms = 0; module.outs == before && ms < 700; ms++) live(1);
-        expect(module.outs == before + 1);
-        memcpy(answer, module.out, PACKET);
+        module.read = module.heard;
+        expect(say(packet, PACKET));
+        expect(listen(packet));
+        memcpy(answer, packet, PACKET);
     } else {
         const int before = answers;
         raw_hid_receive(packet, PACKET);
@@ -620,9 +661,17 @@ static void through_all(int n) {
 
 static void by_radio(int n) {
     Keyboard_Info.Key_Mode                = QMK_2P4G_MODE;
-    Keyboard_Status.System_Connect_Status = KB_MODE_CONNECT_OK;
+    Keyboard_Status.System_Connect_Status = KB_MODE_CONNECT_PAIR;
     es_stdby_pin_state                    = 0;
-    const uint32_t start                  = now;
+    module.lamps                          = 1;
+    live(1000);
+    expect(!module.heard);
+    /* it says that it is there, once */
+    Keyboard_Status.System_Connect_Status = KB_MODE_CONNECT_OK;
+    live(1000);
+    expect(module.heard == 2 && module.codes[0] == CODES + HERE && !module.codes[1]);
+
+    const uint32_t start = now;
     expect(ASK(GET, HELLO)[5] == 56);
     const uint32_t first = now - start;
     expect(ASK(GET, STATE)[5] == 1);
@@ -635,28 +684,88 @@ static void by_radio(int n) {
     /* the loader needs the cable */
     REFUSED(ASK(SET, LOADER, 'L', 'O', 'A', 'D'));
 
-    /* two requests at once: both are answered, one after the other */
-    const unsigned outs = module.outs;
-    memset(module.in, 0, sizeof module.in);
-    for (int i = 0; i < 2; i++) memcpy(module.in[(module.in_first + module.in_count++) % 16], (uint8_t[]){GET, SLEEP}, 3);
-    live(700);
-    expect(module.outs == outs + 2);
+    /* all that time the lamp of Caps Lock has shown the lock and not the talk */
+    expect(Keyboard_Status.System_Led_Status == 1);
+    module.lamps = 3;
+    live(1300);
+    expect(Keyboard_Status.System_Led_Status == 3 && Spi_Interval == SPI_DELAY_RF_TIME && !talking);
+    const unsigned heard = module.heard, looks = module.looks;
+    module.lamps = 1;
+    live(12000);
+    expect(module.heard == heard && module.looks - looks <= 101 && Keyboard_Status.System_Led_Status == 1);
 
-    /* nobody asks: nothing is fetched any more, and the keys have the line for themselves */
-    live(2000);
-    const unsigned fetches = module.fetches;
-    live(5000);
-    expect(module.fetches == fetches);
+    /* this is the example in docs/PROTOCOL.md, and the app has the same one */
+    static const uint8_t way[] = {6, 7, 6, 5, 7, 1, 6, 4, 5, 1, 3, 5, 1, 0, 2, 5, 1, 0, 3}, codes[] = {32, 8, 33, 18, 56, 11, 46, 12};
+    settings.dark = 44, settings.sleep = 45;
+    for (unsigned i = 0; i < sizeof way; i++) expect(show(way[i], TAKEN));
+    for (unsigned i = 0; i < sizeof codes; i++) expect(next_code(100) == codes[i]);
+    live(20);
+    expect(!module.codes[module.heard - 1]);
 }
 
-static void other_module(int kind) {
-    Keyboard_Info.Key_Mode = QMK_2P4G_MODE;
-    module.kind            = kind;
-    for (int i = 0; i < 20; i++) {
-        fidoo_radio_waiting(); /* noise in the status of an old module */
-        live(500);
+/* The digests are the usual CRC-32, and through the dongle they are the same as through the cable. */
+static void digests(int n) {
+    expect(digest(0xFFFFFFFF, (const uint8_t *)"123456789", 9) == ~0xCBF43926);
+    for (int i = 0; i < DYNAMIC_KEYMAP_LAYER_COUNT * MATRIX_ROWS * MATRIX_COLS; i++) (&keymap[0][0][0])[i] = rand();
+    for (unsigned i = 0; i < sizeof macros; i++) macros[i] = rand();
+    uint8_t first[PACKET], other[PACKET];
+    memcpy(first, ASK(GET, DIGEST), PACKET);
+    paint(3, 9);
+    keymap[3][5][15] ^= 1;
+    macros[332] ^= 1;
+    memcpy(other, ASK(GET, DIGEST), PACKET);
+    for (int i = 3; i < 15; i += 4) expect(memcmp(&first[i], &other[i], 4));
+    expect(!first[11] && !first[12] && !first[13] && !first[14]);
+    /* channel 3 and then 2: brightness, effect, speed, colour */
+    const uint8_t lights[] = {0x31, keys_now(), 0x33, 0x34, 0xA3, 0x21, lamp_now(), 0, 0x24, 0xA2};
+    for (int i = 0; i < 10; i++) expect(i == 7 || other[15 + i] == lights[i]);
+    Keyboard_Info.Key_Mode                = QMK_2P4G_MODE;
+    Keyboard_Status.System_Connect_Status = KB_MODE_CONNECT_OK;
+    live(500);
+    expect(!memcmp(other, ASK(GET, DIGEST), PACKET));
+}
+
+/* Somebody presses Caps Lock in the middle of a request, or the app is gone: the keyboard forgets it. */
+static void cut_off(int n) {
+    Keyboard_Info.Key_Mode                = QMK_2P4G_MODE;
+    Keyboard_Status.System_Connect_Status = KB_MODE_CONNECT_OK;
+    settings.dark                         = 5;
+    live(1000);
+    uint8_t request[] = {SET, SLEEP, 1 + n % 100, 2, 0x55, 0x55};
+    for (int turn = 0; turn < 30; turn++) {
+        module.read = module.heard;
+        module.lamps ^= 7;
+        expect(next_code(150) == module.lamps + TAKEN);
+        for (int i = rand() % 20; i > 0; i--) {
+            module.lamps ^= 1 + rand() % 7;
+            if (rand() % 4) live(rand() % 12);
+        }
+        live(turn % 3 ? 260 : 1500);
+        expect(!in.open && settings.dark == 5);
     }
-    expect(module.fetches <= 12 && !Spi_Send_Recv_Flg);
+    DONE(ask(request, sizeof request));
+    expect(settings.dark == 1 + n % 100);
+}
+
+/* Lamps gone mad, while the user types. Every key arrives, in its order, and afterwards all is as before. */
+static void mad_lamps(int n) {
+    Keyboard_Info.Key_Mode                = QMK_2P4G_MODE;
+    Keyboard_Status.System_Connect_Status = KB_MODE_CONNECT_OK;
+    module.night                          = REFUSES;
+    unsigned keys_sent = 0;
+    for (int step = 0; step < 20000; step++) {
+        if (rand() % 3) module.lamps = rand();
+        if (!(rand() % 4)) User_bluetooth_send_keyboard((uint8_t[]){1, keys_sent++, 0}, 3);
+        if (!(rand() % 500)) Keyboard_Info.Key_Mode = rand() % 3;
+        if (!(rand() % 100)) Keyboard_Info.Key_Mode = QMK_2P4G_MODE;
+        if (Keyboard_Info.Key_Mode == QMK_USB_MODE) app_2g4_data_send = app_2g4_data_rev, module.keys = keys_sent;
+        live(4 + rand() % 12);
+    }
+    Keyboard_Info.Key_Mode = QMK_2P4G_MODE;
+    module.lamps           = 5;
+    live(2000);
+    expect(module.keys == keys_sent && Keyboard_Status.System_Led_Status == 5 && !talking && Spi_Interval == SPI_DELAY_RF_TIME);
+    DONE(ASK(GET, HELLO));
 }
 
 static void in_the_dark(int n) {
@@ -708,7 +817,7 @@ static void in_the_dark(int n) {
     /* a module that says nothing at all */
     Keyboard_Status.System_Connect_Status = KB_MODE_CONNECT_OK;
     es_stdby_pin_state                    = 0;
-    module.kind                           = DEAF;
+    module.deaf                           = true;
     live(100000);
     expect(powered && !Spi_Send_Recv_Flg && !Keyboard_Status.System_Work_Status);
 }
@@ -865,8 +974,9 @@ int main(void) {
     plug_in(drawing_on_show, 0);
     plug_in(through_all, 0);
     plug_in(by_radio, 0);
-    plug_in(other_module, OLD);
-    plug_in(other_module, DEAF);
+    plug_in(digests, 0);
+    for (int n = 0; n < 8; n++) plug_in(cut_off, n);
+    for (int n = 0; n < 4; n++) plug_in(mad_lamps, n);
     plug_in(in_the_dark, 0);
     new_keyboard();
     plug_in(to_the_loader, 0);

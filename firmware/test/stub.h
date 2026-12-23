@@ -96,6 +96,10 @@ void     reset_keyboard(void);
 
 /* The settings of QMK */
 #define DYNAMIC_KEYMAP_LAYER_COUNT 4
+void     dynamic_keymap_get_buffer(uint16_t offset, uint16_t size, uint8_t *data);
+uint16_t dynamic_keymap_macro_get_buffer_size(void);
+void     dynamic_keymap_macro_get_buffer(uint16_t offset, uint16_t size, uint8_t *data);
+void     via_custom_value_command(uint8_t *data, uint8_t length);
 uint16_t nvm_dynamic_keymap_read_keycode(uint8_t layer, uint8_t row, uint8_t column);
 void     nvm_dynamic_keymap_update_keycode(uint8_t layer, uint8_t row, uint8_t column, uint16_t keycode);
 #define EECONFIG_MAGIC ((uint16_t *)0)
@@ -112,13 +116,14 @@ void     eeconfig_force_flush_rgb_matrix(void);
 /* The keyboard's own code */
 enum { QMK_BLE_MODE, QMK_2P4G_MODE, QMK_USB_MODE };
 enum { KB_MODE_CONNECT_OK, KB_MODE_CONNECT_PAIR };
-enum { SPI_NACK, SPI_ACK };
 #define LOGO_LIGHT_MODE 5
 #define LOGO_OFF_MODE 6
 #define LOGO_ONLY_ON 1
 #define LOGO_MAX_BRIGHTNESS 200
-#define USER_KEYBOARD_COMMAND 0x0A
 #define USER_KEYBOARD_LENGTH 64
+#define CON_REPORT_ID 4
+#define SPI_DELAY_RF_TIME 60
+#define APP_2G4_BUF_CNT 20
 #define ES_SPI_ACK_IO 4
 #define ES_SDB_POWER_IO 3
 typedef struct {
@@ -132,12 +137,11 @@ extern Keyboard_Info_t   Keyboard_Info;
 extern Keyboard_Status_t Keyboard_Status;
 extern bool              Init_Spi_Power_Up;
 extern volatile uint8_t  Spi_Send_Recv_Flg;
-extern uint8_t           Send_Key_Type, Logo_Led_Count, es_stdby_pin_state;
+extern uint8_t           Logo_Led_Count, es_stdby_pin_state;
 extern uint16_t          Spi_Interval, Systick_Interval_Count;
-extern uint8_t           g_es_spi_tx_buf[64], g_es_spi_rx_buf[64];
+extern volatile uint8_t  app_2g4_data_send, app_2g4_data_rev;
 uint8_t app_2g4_buffer_empty(void);
-uint8_t Spi_Ack_Send_Commad(uint8_t command);
-void    es_spi_send_recv_by_dma(uint32_t size, uint8_t *to, uint8_t *from);
+void    User_bluetooth_send_keyboard(uint8_t *report, uint32_t length);
 #define INIT_WIN_NLOCK 0
 void    layer_on(uint8_t layer);
 void    layer_off(uint8_t layer);

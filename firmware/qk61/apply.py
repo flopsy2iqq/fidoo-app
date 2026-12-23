@@ -113,7 +113,6 @@ CHANGES = {
         ),
     ],
     f"{KEYBOARD}/common/rdmctmzt_common.c": [
-        ("            Spi_Main_Loop();\n", "            Spi_Main_Loop();\n            fidoo_radio();\n", 1),
         # Without the matrix no frame is ever drawn, and the settings were never saved.
         (
             "(gpio_read_pin(ES_SPI_ACK_IO)) || (!Led_Flash_Busy)) {",
@@ -126,14 +125,7 @@ CHANGES = {
         ("                    if (Usb_Change_Mode_Wakeup) {\n", "                    if (Usb_Change_Mode_Wakeup && fidoo_may_sleep()) {\n", 1),
         (
             "            Keyboard_Status.System_Led_Status = Data[7];\n",
-            "            Keyboard_Status.System_Led_Status = Data[7];\n"
-            "            if (Data[0x13] == 0xBB) {\n                fidoo_radio_waiting();\n            }\n",
-            1,
-        ),
-        (
-            "        } else if (Data[2] == USER_KEYBOARD_SLEEP) {\n",
-            "        } else if (Data[2] == 0x19) {\n            fidoo_radio_data(&Data[3]);\n"
-            "        } else if (Data[2] == USER_KEYBOARD_SLEEP) {\n",
+            "            Keyboard_Status.System_Led_Status = fidoo_lamps(Data[7]);\n",
             1,
         ),
         (
@@ -141,8 +133,6 @@ CHANGES = {
             "            } else if (Data[3] == USER_SLEEP_FIAL) {\n                fidoo_sleep_refused();\n",
             1,
         ),
-        # The bytes of a packet must not start the radio test of the factory.
-        ("        if (0XBB == Data[10]) {\n", "        if (0XBB == Data[10] && Data[2] != 0x19) {\n", 1),
     ],
     f"{KEYBOARD}/common/three_mode.c": [
         (

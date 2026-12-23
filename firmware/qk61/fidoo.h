@@ -30,8 +30,6 @@ bool fidoo_dark(void);
 bool fidoo_may_sleep(void);
 void fidoo_sleep_refused(void);
 
-/* The line to the 2.4 GHz module. All but the last one are called from interrupts. */
-void fidoo_radio(void);
-void fidoo_radio_waiting(void);
-void fidoo_radio_data(const uint8_t *data);
-void fidoo_radio_answer(const uint8_t *data, uint8_t length);
+/* The talk through the dongle. The first one is called from an interrupt. */
+uint8_t fidoo_lamps(uint8_t lamps);
+void    fidoo_radio_answer(const uint8_t *data, uint8_t length);
