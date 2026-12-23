@@ -15,12 +15,13 @@ Values start at byte 3. Numbers of two or three bytes start with the lowest one.
 | id | Value | Bytes from byte 3 |
 | --- | --- | --- |
 | `01` | What the firmware is, read only | version of this protocol (1), keyboard (1 is the QK61 V2, 2 the QK75), number of modes, of indicator modes, of motions, of places for drawings, year after 2000, month, day; then for a look inside: start of the program / 4096, whether settings can be saved, size of the program (3 bytes), requests in a row that the wireless module did not understand |
-| `02` | State, read only | battery 0–100, charging 0 or 1, link (0 cable, 1 dongle, 2–4 Bluetooth), a bit for every place with a drawing, and both times of `03` |
+| `02` | State, read only | battery 0–100, charging 0 or 1, link (0 cable, 1 dongle, 2–4 Bluetooth), a bit for every place with a drawing, both times of `03`, and the value of `08` |
 | `03` | Times without a key press | minutes until the lights go out, minutes until the keyboard sleeps. 0 is never |
 | `04` | Text for the ticker and Morse modes, up to 32 characters | offset, count (27 at most), characters. A character is its place in the table in `light/text.c` |
 | `05` | Colours of the "own" indicator mode | three times red, green, blue, from top to bottom |
 | `06` | A part of a drawing | place 0–7, offset (2 bytes), count (25 at most), bytes. Reading an empty place gives count 0. Writing with count 0 throws the drawing away |
-| `07` | Loader, write only | `4C 4F 41 44`, the word LOAD. Works only over the cable. The keyboard saves everything, restarts into its loader and shows up as a drive |
+| `07` | Restart, write only | `4C 4F 41 44`, the word LOAD. Works only over the cable. The keyboard saves its drawings and the settings of this channel and restarts. The indicator and the layer at the bottom belong to the factory's part of the program, which saves them three seconds after a change, so wait that long before the restart. The loader starts first and looks at the Esc key: if it is down, the keyboard stays there and shows up as a drive |
+| `08` | The layer at the bottom, write only | 0 for the one of Windows, 1 for the one of the Mac. The factory's keymap has two keys for it on the Fn layers. It is saved after three seconds |
 
 ## Drawings
 

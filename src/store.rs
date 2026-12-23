@@ -3,6 +3,7 @@
 use crate::draft::{Edits, Snapshot};
 use crate::drawing::{Drawing, SLOTS};
 use crate::engine::Rgb;
+use crate::preset::{Preset, Presets};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -37,8 +38,9 @@ pub struct Flashing {
     pub since: String,
     /// `Settings::new_firmware` at the time of the copy.
     pub new_firmware: bool,
-    /// It is the factory's firmware that goes in.
-    pub factory: bool,
+    /// All that the copy lacks: the lights, the texts, the times.
+    #[serde(default)]
+    pub all: Option<Box<Preset>>,
 }
 
 #[derive(Clone)]
@@ -89,14 +91,28 @@ impl Store {
 
     /// The drawings of a keyboard. An empty place is a free place in its memory.
     pub fn drawings(&self, keyboard: &str) -> Vec<Option<Drawing>> {
-        let path = self.dir.join(format!("{keyboard}-drawings.json"));
-        let mut list: Vec<Option<Drawing>> = read(&path).unwrap_or_else(|_| {
-            // A damaged file is put aside, so that the next drawing does not replace it. A missing one cannot be.
-            let _ = fs::rename(&path, path.with_extension("broken"));
-            vec![]
-        });
+        let mut list: Vec<Option<Drawing>> = self.made(&format!("{keyboard}-drawings.json"));
         list.resize(SLOTS, None);
         list
+    }
+
+    /// Reads what the user has made. A damaged file is put aside, so that the next save does not replace it.
+    fn made<T: DeserializeOwned + Default>(&self, name: &str) -> T {
+        let path = self.dir.join(name);
+        read(&path).unwrap_or_else(|_| {
+            // A missing one cannot be put aside, and that is fine.
+            let _ = fs::rename(&path, path.with_extension("broken"));
+            T::default()
+        })
+    }
+
+    /// Unchecked, as they lie on the disk.
+    pub fn presets(&self, keyboard: &str) -> Presets {
+        self.made(&format!("{keyboard}-presets.json"))
+    }
+
+    pub fn save_presets(&self, keyboard: &str, presets: &Presets) -> io::Result<()> {
+        write(&self.dir.join(format!("{keyboard}-presets.json")), presets)
     }
 
     pub fn save_drawings(&self, keyboard: &str, list: &[Option<Drawing>]) -> io::Result<()> {
@@ -126,13 +142,27 @@ impl Store {
         Ok(path)
     }
 
+    fn copies(&self, keyboard: &str) -> impl Iterator<Item = (PathBuf, Snapshot)> {
+        let start = format!("{keyboard}_");
+        let files = fs::read_dir(self.backup_dir()).into_iter().flatten().flatten().map(|e| e.path());
+        files
+            .filter(move |p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&start)))
+            .filter_map(|path| read(&path).ok().map(|s| (path, s)))
+    }
+
+    /// Whether one of the copies already holds these keys and macros.
+    pub fn has_backup(&self, s: &Snapshot) -> bool {
+        // The firmware decides what some of the numbers mean.
+        let same = |c: &Snapshot| {
+            (c.protocol, c.version, c.fidoo.is_some()) == (s.protocol, s.version, s.fidoo.is_some())
+                && (&c.layers, &c.knobs, &c.macros) == (&s.layers, &s.knobs, &s.macros)
+        };
+        self.copies(&s.keyboard).any(|(_, c)| same(&c))
+    }
+
     /// Newest first.
     pub fn backups(&self, keyboard: &str) -> Vec<Backup> {
-        let files = fs::read_dir(self.backup_dir()).into_iter().flatten().flatten().map(|e| e.path());
-        let mut list: Vec<Backup> = files
-            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&format!("{keyboard}_"))))
-            .filter_map(|path| read::<Snapshot>(&path).ok().map(|s| Backup { path, date: s.date }))
-            .collect();
+        let mut list: Vec<Backup> = self.copies(keyboard).map(|(path, s)| Backup { path, date: s.date }).collect();
         list.sort_by(|a, b| (&b.date, &b.path).cmp(&(&a.date, &a.path)));
         list
     }
@@ -164,7 +194,8 @@ pub fn put(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
-    let temp = path.with_extension("tmp");
+    // Two windows of the app may save at the same moment.
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut file = fs::File::create(&temp)?;
     file.write_all(bytes)?;
     file.sync_all()?;

@@ -6,6 +6,7 @@ use crate::draft::{Light, Place, Snapshot, Spot};
 use crate::drawing::SLOTS;
 use crate::engine::{Picture, Rgb};
 use crate::hid::{Finder, Found};
+use crate::stage::Source;
 use crate::store::{Store, now};
 use crate::via::{Error, Fidoo, PICTURE_PART, Result, Via, channel, extra, value};
 use std::collections::VecDeque;
@@ -27,8 +28,9 @@ pub struct Example {
 }
 
 pub enum Order {
-    /// Writes exactly these keys, after a backup.
-    Write { keys: Vec<(Place, u16)>, macros: Option<Vec<u8>> },
+    /// Writes exactly these keys, after a backup. Whoever `switches` between presets comes by the same keymaps again
+    /// and again, and then one copy of each is enough.
+    Write { keys: Vec<(Place, u16)>, macros: Option<Vec<u8>>, switches: bool },
     Light { channel: u8, light: Light },
     SaveLight(u8),
     /// The bytes of a drawing as they lie in the memory of the keyboard. No bytes throw it away.
@@ -39,6 +41,8 @@ pub enum Order {
     Text(Vec<u8>),
     /// The user's three colours of the indicator.
     Own([Rgb; 3]),
+    /// Which layer lies at the bottom: the one for the Mac or the one for Windows.
+    Layer { mac: bool },
     /// Saves a backup of what is in the keyboard now.
     Backup,
     /// Restarts the keyboard into its loader.
@@ -52,7 +56,7 @@ impl Order {
         match (self, older) {
             (Light { channel: a, .. }, Light { channel: b, .. }) | (SaveLight(a), SaveLight(b)) => a == b,
             (Picture { slot: a, .. }, Picture { slot: b, .. }) => a == b,
-            (Sleep { .. }, Sleep { .. }) | (Text(_), Text(_)) | (Own(_), Own(_)) => true,
+            (Sleep { .. }, Sleep { .. }) | (Text(_), Text(_)) | (Own(_), Own(_)) | (Layer { .. }, Layer { .. }) => true,
             _ => false,
         }
     }
@@ -185,6 +189,9 @@ struct Session {
     lights: [Option<Light>; 2],
     /// The same for the drawings, an empty place has no bytes. Nothing is known about a place after a broken transfer.
     pictures: [Option<Vec<u8>>; SLOTS],
+    /// Whether the firmware takes the brightness of the keys on another scale than it tells it. The first change
+    /// shows it.
+    bare: Option<bool>,
 }
 
 /// Returns false once the window is closed, true once the keyboard is gone.
@@ -275,7 +282,7 @@ type Outcome<T> = std::result::Result<T, Trouble>;
 
 impl Session {
     fn new(via: Via, board: Board, store: Store) -> Session {
-        Session { via, board, store, radio: false, version: None, fidoo: None, lights: [None; 2], pictures: Default::default() }
+        Session { via, board, store, radio: false, version: None, fidoo: None, lights: [None; 2], pictures: Default::default(), bare: None }
     }
 
     /// Asks behind the dongle. Only the Fidoo firmware answers there, and only while the keyboard is awake.
@@ -286,17 +293,22 @@ impl Session {
 
     fn obey(&mut self, order: &Order) -> Outcome<Option<Event>> {
         let done = match order {
-            Order::Write { keys, macros } => {
-                let fresh = self.write(keys, macros.as_deref())?;
+            Order::Write { keys, macros, switches } => {
+                let fresh = self.write(keys, macros.as_deref(), *switches)?;
                 return Ok(Some(Event::Written(Box::new(fresh))));
             }
-            Order::Backup => return self.back_up().map(|(_, path)| Some(Event::BackedUp(path))),
+            Order::Backup => {
+                let now = self.read()?;
+                return self.keep(&now).map(|path| Some(Event::BackedUp(path)));
+            }
             Order::SaveLight(ch) => self.via.save_light(*ch),
             Order::Light { channel, light } => self.set_light(*channel, *light),
             Order::Picture { slot, bytes } => self.set_picture(*slot, bytes),
             Order::Sleep { dark, sleep } => self.via.set_extra(extra::SLEEP, &[*dark, *sleep]),
             Order::Text(glyphs) => self.via.set_text(glyphs),
             Order::Own(colours) => self.via.set_own(*colours),
+            // The first builds of the firmware do not know this one.
+            Order::Layer { mac } => optional(self.via.set_extra(extra::LAYER, &[*mac as u8])).map(drop),
             Order::Loader => self.via.open_loader(),
         };
         done.map(|()| None).map_err(Trouble::Link)
@@ -379,17 +391,46 @@ impl Session {
     }
 
     fn set_light(&mut self, ch: u8, l: Light) -> Result<()> {
-        // Until all of it has arrived, nothing is known for sure.
-        let was = self.lights[(ch == channel::LAMP) as usize].take();
-        let mut put = |id, data: [u8; 2], same: fn(&Light, &Light) -> bool| match was {
-            Some(w) if same(&w, &l) => Ok(()),
-            _ => self.via.set_light(ch, id, data),
-        };
-        put(value::EFFECT, [l.effect, 0], |a, b| a.effect == b.effect)?;
-        put(value::BRIGHTNESS, [l.brightness, 0], |a, b| a.brightness == b.brightness)?;
-        put(value::SPEED, [l.speed, 0], |a, b| a.speed == b.speed)?;
-        put(value::COLOUR, [l.hue, l.sat], |a, b| (a.hue, a.sat) == (b.hue, b.sat))?;
+        // Until all of it has arrived, nothing is known for sure. The factory's lights and those of Fidoo do not share
+        // their speed, so after a change from one to the other the old one says nothing.
+        let kind = |l: Light| Source::of(l.effect).is_factory();
+        let was = self.lights[(ch == channel::LAMP) as usize].take().filter(|w| kind(*w) == kind(l));
+        let new = |same: fn(&Light, &Light) -> bool| was.is_none_or(|w| !same(&w, &l));
+        if new(|a, b| a.effect == b.effect) {
+            self.via.set_light(ch, value::EFFECT, [l.effect, 0])?;
+        }
+        if new(|a, b| a.brightness == b.brightness) {
+            self.set_brightness(ch, l.brightness)?;
+        }
+        if new(|a, b| a.speed == b.speed) {
+            self.via.set_light(ch, value::SPEED, [l.speed, 0])?;
+        }
+        if new(|a, b| (a.hue, a.sat) == (b.hue, b.sat)) {
+            self.via.set_light(ch, value::COLOUR, [l.hue, l.sat])?;
+        }
         self.lights[(ch == channel::LAMP) as usize] = Some(l);
+        Ok(())
+    }
+
+    /// Every firmware tells the brightness of the keys on a scale up to 255 and keeps it on one up to 200. Most take
+    /// it on the first scale too, but 0.0.6 of the QK61 V2 takes it on the second.
+    fn set_brightness(&mut self, ch: u8, wanted: u8) -> Result<()> {
+        let mut put = |v: u8| self.via.set_light(ch, value::BRIGHTNESS, [v, 0]);
+        let kept = (wanted as u16 * 200).div_ceil(255) as u8;
+        if ch != channel::BACKLIGHT || self.bare == Some(false) {
+            return put(wanted);
+        }
+        if self.bare == Some(true) {
+            return put(kept);
+        }
+        put(wanted)?;
+        if (8..=250).contains(&wanted) {
+            let bare = self.via.light(ch, value::BRIGHTNESS)?[0] > wanted + 1;
+            self.bare = Some(bare);
+            if bare {
+                self.via.set_light(ch, value::BRIGHTNESS, [kept, 0])?;
+            }
+        }
         Ok(())
     }
 
@@ -419,15 +460,16 @@ impl Session {
         }
     }
 
-    fn back_up(&mut self) -> Outcome<(Snapshot, PathBuf)> {
-        let before = self.read()?;
-        let path = self.store.backup(&before).map_err(|e| Trouble::BackupFailed(e.to_string()))?;
-        Ok((before, path))
+    fn keep(&self, now: &Snapshot) -> Outcome<PathBuf> {
+        self.store.backup(now).map_err(|e| Trouble::BackupFailed(e.to_string()))
     }
 
-    /// Backup first, then only the changed keys, then a full read to compare.
-    fn write(&mut self, keys: &[(Place, u16)], macros: Option<&[u8]>) -> Outcome<Snapshot> {
-        let (mut expected, _) = self.back_up()?;
+    /// Backup first, then only the changed keys, then a full read to compare. `switches` as in the order.
+    fn write(&mut self, keys: &[(Place, u16)], macros: Option<&[u8]>, switches: bool) -> Outcome<Snapshot> {
+        let mut expected = self.read()?;
+        if !(switches && self.store.has_backup(&expected)) {
+            self.keep(&expected)?;
+        }
         for (p, code) in keys.iter().copied() {
             if expected.get(p).is_none_or(|now| now == code) {
                 continue;
@@ -485,7 +527,7 @@ mod tests {
         let knob = Place { layer: 0, spot: Spot::KnobRight };
         let same = Place { layer: 0, spot: Spot::Cell(0) };
         let keys = [(key, 0x1234), (knob, 0x52), (same, before.get(same).unwrap())];
-        let fresh = s.write(&keys, None).unwrap();
+        let fresh = s.write(&keys, None, false).unwrap();
         assert_eq!((fresh.get(key), fresh.get(knob)), (Some(0x1234), Some(0x52)));
         assert_eq!(demo.memory.lock().unwrap().writes, 2);
 
@@ -501,7 +543,7 @@ mod tests {
         let blocked = std::env::temp_dir().join(format!("fidoo-test-{}-file", std::process::id()));
         std::fs::write(&blocked, b"not a folder").unwrap();
         s.store = Store::at(blocked);
-        let r = s.write(&[(Place { layer: 0, spot: Spot::Cell(0) }, 4)], None);
+        let r = s.write(&[(Place { layer: 0, spot: Spot::Cell(0) }, 4)], None, false);
         assert!(matches!(r, Err(Trouble::BackupFailed(_))));
         assert_eq!(demo.memory.lock().unwrap().writes, 0);
     }
@@ -511,14 +553,14 @@ mod tests {
         let (mut s, demo) = session(Model::Qk61V1, "old");
         demo.memory.lock().unwrap().version = 9;
         assert_eq!(s.read(), Err(Trouble::TooOld(9)));
-        assert!(s.write(&[(Place { layer: 0, spot: Spot::Cell(0) }, 4)], None).is_err());
+        assert!(s.write(&[(Place { layer: 0, spot: Spot::Cell(0) }, 4)], None, false).is_err());
         assert_eq!(demo.memory.lock().unwrap().writes, 0);
     }
 
     #[test]
     fn places_outside_the_keyboard_are_ignored() {
         let (mut s, demo) = session(Model::Qk61V1, "outside");
-        s.write(&[(Place { layer: 9, spot: Spot::Cell(0) }, 4)], None).unwrap();
+        s.write(&[(Place { layer: 9, spot: Spot::Cell(0) }, 4)], None, false).unwrap();
         assert_eq!(demo.memory.lock().unwrap().writes, 0);
     }
 
@@ -625,20 +667,218 @@ mod tests {
         assert_eq!(m.fidoo.map(|f| (f.dark, f.sleep)), Some((1, 60)));
     }
 
+    #[test]
+    fn the_keys_get_as_bright_as_asked_whatever_scale_the_firmware_takes() {
+        use crate::demo::Scale::*;
+        for scale in [Exact, Scaled, Bare] {
+            let (mut s, demo) = session(Model::Qk61V2, "scale");
+            demo.memory.lock().unwrap().scale = scale;
+            s.light(channel::BACKLIGHT).unwrap();
+            for brightness in [255, 0, 3, 255, 40, 204, 128, 200, 230, 255, 1, 90] {
+                s.set_light(channel::BACKLIGHT, Light { brightness, ..Default::default() }).unwrap();
+                let now = s.via.light(channel::BACKLIGHT, value::BRIGHTNESS).unwrap()[0];
+                assert!(now.abs_diff(brightness) <= 3, "{brightness} turned into {now}, {scale:?}");
+                // The indicator has a scale of its own, which nothing touches.
+                s.set_light(channel::LAMP, Light { brightness: brightness.min(200), ..Default::default() }).unwrap();
+                assert_eq!(demo.memory.lock().unwrap().light[2 * 4][0], brightness.min(200));
+            }
+        }
+    }
+
+    /// The keyboard on the cable. Copies go to the folder in `FIDOO_COPY`.
+    fn real() -> (Finder, Session) {
+        let mut finder = Finder::new().unwrap();
+        let Found::Cable { model, path, version } = finder.look().unwrap() else { panic!("no keyboard on the cable") };
+        let via = Via::new(Box::new(finder.open(&path).unwrap()));
+        let store = std::env::var_os("FIDOO_COPY").map_or_else(|| temporary("real"), |d| Store::at(d.into()));
+        (finder, Session { version: Some(version), ..Session::new(via, Board::new(model), store) })
+    }
+
+    /// Puts one key on the keyboard on the cable, after a copy of everything. Does nothing without `FIDOO_KEY`.
+    /// `FIDOO_COPY=<folder> FIDOO_KEY=<layer>,<cell>,<code>, all in hex, cargo test one_key -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn one_key_on_the_real_keyboard() {
+        let Ok(wish) = std::env::var("FIDOO_KEY") else { return };
+        let [layer, cell, code] = [0, 1, 2].map(|n| u16::from_str_radix(wish.split(',').nth(n).unwrap(), 16).unwrap());
+        let place = Place { layer: layer as u8, spot: Spot::Cell(cell) };
+        let (_finder, mut s) = real();
+        let before = s.read().unwrap();
+        // This makes the copy first and compares every key and macro afterwards.
+        let fresh = s.write(&[(place, code)], None, false).unwrap();
+        println!("{place:?}: was {:04X?}, is {:04X?}", before.get(place), fresh.get(place));
+        assert_eq!((before.light, before.lamp), (fresh.light, fresh.lamp));
+        println!("copy: {}", s.store.backups(s.board.id)[0].path.display());
+    }
+
+    /// What has to be written into the keyboard on the cable to make it like the copy in `FIDOO_BACK`, whichever
+    /// firmware each of the two has.
+    fn back() -> Option<(Finder, Session, Snapshot, Snapshot, Vec<(Place, u16)>, Option<Vec<u8>>)> {
+        use crate::app::numbering;
+        let copy: Snapshot = crate::store::read(std::env::var_os("FIDOO_BACK")?.as_ref()).unwrap();
+        let (finder, mut s) = real();
+        let now = s.read().unwrap();
+        assert!(copy.fits(&s.board), "the copy is from another keyboard");
+        let mut draft = crate::draft::Draft::new(now.clone(), Default::default());
+        draft.load(&copy, [&copy, &now].map(|x| numbering(&s.board, x, true)));
+        let (keys, macros) = (draft.key_edits(), draft.macro_edit());
+        Some((finder, s, copy, now, keys, macros))
+    }
+
+    /// Compares the keyboard on the cable with a copy from before the flashing. Sends no command that changes anything.
+    /// `FIDOO_BACK=<file> cargo test what_flashing_has -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn what_flashing_has_changed_in_the_real_keyboard() {
+        let Some((_finder, mut s, copy, now, keys, macros)) = back() else { return };
+        println!("firmware {} instead of {:?}", crate::firmware::dotted(s.version.unwrap()), copy.version);
+        if let Some(f) = now.fidoo {
+            let (place, size, unanswered) = s.via.inside().unwrap();
+            println!("{f:?}\nprogram at {place:#x}, {size} bytes, up to {:#x}, {unanswered} unanswered", place + size);
+        }
+        println!("backlight {:?}\n     was  {:?}\nstrip     {:?}\n     was  {:?}", now.light, copy.light, now.lamp, copy.lamp);
+        println!("{} keys are not as before, macros are {}", keys.len(), if macros.is_some() { "not either" } else { "as before" });
+        for (p, code) in keys {
+            println!("  {p:?}: {:04X?}, should be {code:04X}", now.get(p).unwrap());
+        }
+    }
+
+    /// Brings a whole copy back into the keyboard on the cable: keys, macros and lights. Does nothing without
+    /// `FIDOO_BACK`. `FIDOO_COPY=<folder> FIDOO_BACK=<file> cargo test a_copy_goes_back -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn a_copy_goes_back_into_the_real_keyboard() {
+        let Some((_finder, mut s, copy, _, keys, macros)) = back() else { return };
+        s.write(&keys, macros.as_deref(), false).unwrap();
+        for (ch, light) in [(channel::BACKLIGHT, copy.light), (channel::LAMP, copy.lamp)] {
+            if let Some(light) = light {
+                s.set_light(ch, light).unwrap();
+                s.via.save_light(ch).unwrap();
+            }
+        }
+        let now = s.read().unwrap();
+        // The firmware keeps the brightness more coarsely than it reports it, so the last digits may differ.
+        println!("{} keys written\nlights were {:?} {:?}\nlights are  {:?} {:?}", keys.len(), copy.light, copy.lamp, now.light, now.lamp);
+        drop(s);
+        let (_, _, _, _, keys, macros) = back().unwrap();
+        assert!(keys.is_empty() && macros.is_none(), "something is still different: {keys:?}");
+    }
+
+    /// Sends the keyboard on the cable into its loader, like the button in the app. Whoever does this has to have a
+    /// firmware file at hand or pull the cable afterwards. `FIDOO_LOADER=1 cargo test the_loader_opens -- --ignored`
+    #[test]
+    #[ignore]
+    fn the_loader_opens_on_the_real_keyboard() {
+        if std::env::var_os("FIDOO_LOADER").is_none() {
+            return;
+        }
+        let (mut finder, mut s) = real();
+        s.via.open_loader().unwrap();
+        let start = std::time::Instant::now();
+        while matches!(finder.look(), Ok(Found::Cable { .. })) {
+            assert!(start.elapsed() < Duration::from_secs(5), "it is still here");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        println!("the keyboard left after {:?}", start.elapsed());
+    }
+
+    /// Puts a drawing into the last place of the keyboard on the cable, restarts the keyboard and looks whether the
+    /// drawing and everything else is still there. That place has to be empty, and afterwards it is empty again.
+    /// `FIDOO_RESTART=1 cargo test a_restart_ -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn a_restart_loses_nothing_in_the_real_keyboard() {
+        if std::env::var_os("FIDOO_RESTART").is_none() {
+            return;
+        }
+        let (mut finder, mut s) = real();
+        let slot = s.read().unwrap().fidoo.expect("the Fidoo firmware is needed").slots - 1;
+        assert!(s.pictures[slot as usize].as_ref().is_some_and(Vec::is_empty), "there is a drawing in the last place");
+        let mut drawing = Picture::default();
+        (0..s.board.keys.len()).for_each(|i| drawing.set(i, Some([i as u8 * 4, 255 - i as u8, 90])));
+        s.set_picture(slot, &drawing.bytes(s.board.keys.len())).unwrap();
+        s.via.save_light(channel::FIDOO).unwrap();
+        // The part of the settings that belongs to the factory's program is saved three seconds after a change.
+        std::thread::sleep(Duration::from_secs(4));
+        let before = s.read().unwrap();
+        s.via.open_loader().unwrap();
+        let start = std::time::Instant::now();
+        for there in [false, true] {
+            while matches!(finder.look(), Ok(Found::Cable { .. })) != there {
+                assert!(start.elapsed() < Duration::from_secs(10), "the keyboard is {}", if there { "gone" } else { "still here" });
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        println!("the keyboard was back after {:?}", start.elapsed());
+        std::thread::sleep(Duration::from_millis(500));
+        let (_finder, mut s) = real();
+        let after = s.read().unwrap();
+        s.via.drop_picture(slot).unwrap();
+        println!("{:?}\n{:?}\n{:?}", after.fidoo, after.light, after.lamp);
+        assert_eq!(after.pictures, before.pictures, "the drawings");
+        assert_eq!((after.light, after.lamp), (before.light, before.lamp), "the lights");
+        assert_eq!((&after.layers, &after.macros), (&before.layers, &before.macros), "the keys");
+        let kept = |s: &Snapshot| s.fidoo.map(|f| (f.mac, f.dark, f.sleep, f.drawn));
+        assert_eq!(kept(&after), kept(&before), "the mode, the times, the places with drawings");
+    }
+
+    /// Puts the layer for Windows (0) or for the Mac (1) at the bottom of the keyboard on the cable.
+    /// `FIDOO_LAYER=1 cargo test the_base_layer -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn the_base_layer_of_the_real_keyboard() {
+        let Some(layer) = std::env::var("FIDOO_LAYER").ok().and_then(|l| l.parse::<u8>().ok()) else { return };
+        let (_finder, mut s) = real();
+        let before = s.read().unwrap().fidoo.expect("not the Fidoo firmware");
+        s.via.set_extra(extra::LAYER, &[layer]).unwrap();
+        let after = s.state().unwrap().unwrap().0;
+        println!("the mode for the Mac was on: {:?}, is: {:?}", before.mac, after.mac);
+        assert_eq!(after.mac, Some(layer == 1));
+    }
+
+    /// Shows every light of the Fidoo firmware on the keyboard on the cable for a moment and measures how long it takes
+    /// to answer meanwhile: a slow answer means slow keys. Nothing is saved, and the light from before comes back.
+    /// `FIDOO_SHOW=1 cargo test every_light_of -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn every_light_of_the_real_keyboard() {
+        if std::env::var_os("FIDOO_SHOW").is_none() {
+            return;
+        }
+        let (_finder, mut s) = real();
+        let now = s.read().unwrap();
+        let (f, light, lamp) = (now.fidoo.expect("the Fidoo firmware is needed"), now.light.unwrap(), now.lamp.unwrap());
+        let answers = |s: &mut Session, what: String| {
+            std::thread::sleep(Duration::from_millis(300));
+            let mut times = [(); 60].map(|()| {
+                let start = std::time::Instant::now();
+                s.via.state(&mut { f }).unwrap();
+                start.elapsed().as_micros() as f32 / 1000.0
+            });
+            times.sort_by(f32::total_cmp);
+            println!("{what:<14} {:5.1} ms, at most {:5.1}", times[30], times[59]);
+        };
+        answers(&mut s, "before".into());
+        for (ch, before, count) in [(channel::BACKLIGHT, light, f.modes), (channel::LAMP, lamp, f.lamp_modes)] {
+            for n in 0..count {
+                s.set_light(ch, Light { effect: 100 + n, brightness: 200, speed: 128, ..before }).unwrap();
+                answers(&mut s, format!("{} {n}", if ch == channel::LAMP { "indicator" } else { "keys" }));
+            }
+            s.set_light(ch, before).unwrap();
+        }
+        answers(&mut s, "after".into());
+    }
+
     /// Reads the keyboard on the cable twice and saves a copy. Sends no command that changes anything.
     /// `FIDOO_COPY=<folder> cargo test the_real_keyboard -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn the_real_keyboard_reads_the_same_twice() {
-        let mut finder = Finder::new().unwrap();
-        let Found::Cable { model, path, version } = finder.look().unwrap() else { panic!("no keyboard on the cable") };
-        let via = Via::new(Box::new(finder.open(&path).unwrap()));
-        let store = std::env::var_os("FIDOO_COPY").map_or_else(|| temporary("real"), |d| Store::at(d.into()));
-        let mut s = Session { version: Some(version), ..Session::new(via, Board::new(model), store) };
+        let (_finder, mut s) = real();
         let start = std::time::Instant::now();
         let first = s.read().unwrap();
         println!("{} read in {:?}", s.board.name, start.elapsed());
-        println!("firmware {}", crate::firmware::dotted(version));
+        println!("firmware {}", crate::firmware::dotted(s.version.unwrap()));
         println!("protocol {}, {} layers, macros {} x {} bytes", first.protocol, first.layers.len(), first.macro_count, first.macros.len());
         println!("backlight {:?}, strip {:?}", first.light, first.lamp);
         let second = s.read().unwrap();

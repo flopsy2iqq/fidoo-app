@@ -376,6 +376,15 @@ const VENDOR_V2_2024: &[Vendor] = {
     ]
 };
 
+/// The Fidoo firmware keeps the order of the factory's older one and adds a key at the end.
+pub const VENDOR_FIDOO: &[Vendor] = {
+    use Vendor::*;
+    &[
+        Dongle, Ble1, Ble2, Ble3, Usb, Battery, WinLock, SixKey, LightToggle, FactoryReset, LampToggle, LampNext,
+        LampPrev, LampHueUp, LampHueDown, LampSatUp, LampSatDown, LampUp, LampDown, LampFaster, LampSlower, Debounce,
+    ]
+};
+
 const VENDOR_V2_2026: &[Vendor] = {
     use Vendor::*;
     &[

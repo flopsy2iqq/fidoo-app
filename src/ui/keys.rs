@@ -6,6 +6,8 @@ use crate::app::{App, Work};
 use crate::draft::{Place, Spot};
 use crate::i18n::tr;
 use crate::keycodes::{self as kc, Action, Codec, Group, Names, TYPING_ROWS, layer_name};
+use crate::via::Fidoo;
+use crate::worker::Order;
 use eframe::egui::{self, Id, Rect, RichText, Sense, Ui, pos2, vec2};
 
 pub struct KeysPage {
@@ -27,6 +29,18 @@ impl Default for KeysPage {
 impl KeysPage {
     pub fn select(&mut self, spot: Spot) {
         self.spot = Some(spot);
+    }
+
+    /// Shows the bottom layer that the keyboard types from, unless an Fn layer is on the screen.
+    pub fn follow(&mut self, mac: Option<bool>) {
+        if self.layer < 2 {
+            self.layer = (mac == Some(true)) as u8;
+        }
+    }
+
+    /// The next key that is pressed goes into the keymap.
+    pub fn is_listening(&self) -> bool {
+        self.listening
     }
 
     /// Opens the picker at the given group.
@@ -97,8 +111,10 @@ impl App {
         Place { layer: self.keys.layer, spot }
     }
 
-    pub fn layer_tabs(&mut self, ui: &mut Ui, work: &Work) {
+    pub fn layer_tabs(&mut self, ui: &mut Ui, work: &mut Work) {
         let layers = work.draft.base().layers.len();
+        let fidoo = work.draft.base().fidoo;
+        let mode = fidoo.and_then(|f| f.mac).filter(|_| layers == 4);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 22.0;
             let row = Tabs::new(ui, "layers", 14.0);
@@ -113,6 +129,22 @@ impl App {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let (Some(mac), Some(f)) = (mode, fidoo) {
+                    let text = if mac {
+                        tr("Включить режим Windows", "Switch to the Windows mode")
+                    } else {
+                        tr("Включить режим Mac", "Switch to the Mac mode")
+                    };
+                    let hint = tr(
+                        "У клавиатуры два режима, и в каждом свой нижний слой: Windows или Mac.",
+                        "The keyboard has two modes, each with its own bottom layer: Windows or Mac.",
+                    );
+                    if link(ui, text).on_hover_text(hint).clicked() {
+                        work.draft.refresh(Fidoo { mac: Some(!mac), ..f });
+                        self.keys.follow(Some(!mac));
+                        self.send_extra(work, Order::Layer { mac: !mac });
+                    }
+                }
                 if work.draft.can_undo() && link(ui, tr("Отменить последнее", "Undo")).clicked() {
                     self.undo = true;
                 }
@@ -167,6 +199,8 @@ impl App {
 
     pub fn keys_panel(&mut self, ui: &mut Ui, work: &mut Work) {
         self.listen(ui, work);
+        let base = work.draft.base();
+        let guess = base.layers.len() == 4 && base.fidoo.is_none_or(|f| f.mac.is_none());
         let size = ui.available_size();
         let side = 330.0;
         ui.horizontal_top(|ui| {
@@ -178,7 +212,7 @@ impl App {
                     let area = egui::ScrollArea::vertical().id_salt("key").auto_shrink(false);
                     area.show(ui, |ui| match self.keys.spot {
                         Some(spot) => self.inspector(ui, work, self.place(spot)),
-                        None => help(ui),
+                        None => help(ui, guess),
                     });
                 });
             });
@@ -368,7 +402,8 @@ fn extras(ui: &mut Ui, action: Action, key: u8, turning: bool, layer: u8, layers
     new
 }
 
-fn help(ui: &mut Ui) {
+/// `guess` means that nobody knows from which of the two bottom layers the keyboard types.
+fn help(ui: &mut Ui, guess: bool) {
     title(ui, tr("Выберите клавишу", "Pick a key"));
     ui.label(tr(
         "Щёлкните клавишу на клавиатуре сверху, затем действие справа.",
@@ -380,6 +415,12 @@ fn help(ui: &mut Ui) {
         "Клавиатура не меняется, пока вы не нажмёте «Записать в клавиатуру». Перед записью программа сама сохранит копию.",
         "The keyboard does not change until you press “Write to the keyboard”. The app saves a copy first.",
     ));
+    if guess {
+        muted(ui, tr(
+            "У Windows и Mac свои слои, а печатает клавиатура только по одному. Если правка не сработала, сделайте её и на втором.",
+            "Windows and Mac have layers of their own, and the keyboard types from only one. If an edit has no effect, make it on the other one too.",
+        ));
+    }
 }
 
 fn key_button(ui: &mut Ui, names: &Names, code: u16, size: egui::Vec2, enabled: bool) -> bool {

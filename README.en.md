@@ -29,9 +29,13 @@ No keyboard at hand? Any model can be opened as an example from the first screen
 
 ![Keymap editor](docs/keys.en.png)
 
+**Presets.** Lighting, keys, macros and sleep times are kept together under one name. A click puts a preset on, and so do Ctrl and its digit on every page. What was there before stays next to it on a card called "As it was".
+
+![Page with presets](docs/presets.en.png)
+
 **Macros.** Text, shortcuts and pauses are put together from plain steps.
 
-**Copies.** Save a keymap to a file, share it, or bring an old one back.
+**Copies.** Save a keymap or a whole preset to a file, share it, or bring an old one back.
 
 **Firmware.** For the QK61 V2 the app downloads the Fidoo firmware or the factory's, checks its checksum and shows how to install it.
 
@@ -58,9 +62,16 @@ The factory firmware has its limits, so the QK61 V2 has one of ours:
 | Battery level on the computer | no | in percent |
 | Sleep time | fixed | from a minute to never |
 
-**It is still a trial build.** It passes all checks on a simulated keyboard, but nobody has run it on a real one yet. It leaves the keyboard's loader alone, so the factory firmware goes back in the same way. If the keyboard should not start at all, the reset button on the back of the circuit board opens the loader, but the case has to come off for that. Going back always leads to version 0.0.2 of 7 November 2024: CIDOO has published no other for the QK61 V2, although there are keyboards with 0.0.6. The Keyboard page shows which one you have.
+**It is still a trial build:** so far it has run on one real QK61 V2. It leaves the keyboard's loader alone, so the factory firmware goes back in the same way. With Esc held down the loader opens even if the firmware does not start.
 
-Install it from the Keyboard page. Flashing may erase the keymap, so the app first saves a copy of it and only then shows the steps. When the keyboard is back, the app offers to restore everything.
+There are two factory versions to go back to:
+
+- **0.0.6**, the newest one known. CIDOO has not published it: the file was read out of a keyboard that was sold with it, and it lies [apart from the app](https://github.com/flopsy2iqq/fidoo-app/releases/tag/qk61-v2-0.0.6).
+- **0.0.2** of 7 November 2024, the only one CIDOO has published itself. The app takes it from CIDOO's site.
+
+The Keyboard page shows which one you have.
+
+Install it from the Keyboard page. Flashing may erase the keymap, so the app first saves a copy of it and only then shows the steps. When the keyboard is back, the app offers to restore the keymap and macros and brings the lighting back by itself.
 
 The source and the checks are described in [firmware](firmware/README.md). There is no such firmware for the QK75 and the QK61 V1 yet.
 
@@ -89,7 +100,7 @@ Copies and drafts are in `%APPDATA%\fidoo-app` on Windows and `~/.local/share/fi
 
 ## What has been tested
 
-The models, keycodes and modes come from CIDOO's official VIA files. Reading, writing, copies and bringing the keymap back after flashing are checked automatically against a keyboard made of memory. Every build opens the Linux window on a virtual screen and compares it with a picture from this file. Reading over the cable works with a real QK61 V2 with the factory firmware 0.0.6. Writing and flashing have not been tested on real keyboards yet: if something behaves oddly, tell us in [Issues](https://github.com/flopsy2iqq/fidoo-app/issues).
+The models, keycodes and modes come from CIDOO's official VIA files. Reading, writing, copies and bringing the keymap back after flashing are checked automatically against a keyboard made of memory. Every build opens the Linux window on a virtual screen and compares it with a picture from this file. On a real QK61 V2, reading and writing the keymap, all modes of the keys and the indicator, replacing the factory firmware 0.0.6 with Fidoo and going back to it, and bringing the keymap, macros and lighting back from the copy have been tested. Drawings, lighting and the keymap survive a restart there. There was no real QK61 V1 or QK75 at hand: if something behaves oddly, tell us in [Issues](https://github.com/flopsy2iqq/fidoo-app/issues).
 
 ## Build it yourself
 

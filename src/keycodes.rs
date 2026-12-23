@@ -255,7 +255,7 @@ const SPECIAL: &[Named] = &[
     (GRAVE_ESC, "Esc", "Esc, а с Shift или Win тильда", "Esc, with Shift or Win a tilde"),
     (0x7C73, "Word", "Заглавные до конца слова", "Capitals until the word ends"),
     (0x7C03, "Erase", "Стереть память клавиатуры вместе с раскладкой", "Erase keyboard memory with the keymap"),
-    (0x7C00, "Boot", "Режим прошивки", "Firmware update mode"),
+    (0x7C00, "Boot", "Перезапустить клавиатуру", "Restart the keyboard"),
 ];
 
 /// Symbols printed above the main one on number and punctuation keys.

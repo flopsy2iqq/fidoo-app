@@ -27,6 +27,19 @@ jobs:
       - uses: actions/checkout@v7
       - run: sh firmware/test/run.sh
 
+  # The small functions of the finished firmware run on a processor made of software.
+  parts:
+    needs: qk61-v2
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: qk61-v2-debug
+          path: debug
+      - run: pip install -q unicorn==2.1.4 pyelftools==0.32
+      - run: python3 firmware/test/parts.py "$(find debug -name '*.elf')"
+
   qk61-v2:
     runs-on: ubuntu-latest
     container: ghcr.io/qmk/qmk_cli@sha256:2dc05fc9f32efebd6b05c2b8676ee548358bc7e151e9dbf4dac6b6eed4513b07
@@ -84,4 +97,5 @@ jobs:
           path: |
             qmk/.build/qk61_default.elf
             qmk/.build/qk61_default.map
+            out/fidoo-firmware-qk61-v2.bin
           if-no-files-found: ignore

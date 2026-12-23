@@ -9,16 +9,79 @@ giving a keyboard that does something else.
 SPDX-License-Identifier: GPL-2.0-or-later
 """
 import pathlib
+import re
 import shutil
 import sys
 
 KEYBOARD = "keyboards/qk61"
 ENGINE = "light kit text nature space motion scenes games typing lamp".split()
 
-# path: [(old text, new text, how often the old text is there)]. A missing old text means "at the end".
+# These switches make the program smaller by 400 bytes.
+SMALLER = "-fipa-pta -fno-tree-ch -fno-tree-loop-im -fno-inline-small-functions"
+
+
+def lowest_bit(text: str) -> str:
+    """The number of the lowest set bit: a loop instead of a table with 256 bytes."""
+    start = text.index("const uint8_t __lowest_bit_bitmap[] =\n")
+    end = text.index("};\n", start) + 3
+    table = [int(n) for n in re.findall(r"\b\d\b(?=,|\n\})", text[start:end])]
+    if table != [0] + [(n & -n).bit_length() - 1 for n in range(1, 256)]:
+        raise ValueError("the table of the lowest bits is another one")
+    loop = (
+        "static uint8_t lowest_bit(uint8_t bits) {\n    uint8_t n = 0;\n"
+        "    while (bits && !(bits & 1)) {\n        bits >>= 1;\n        n++;\n    }\n    return n;\n}\n"
+    )
+    text, uses = re.subn(r"__lowest_bit_bitmap\[(USB->[TR]XIFM)\]", r"lowest_bit(\1)", text[:start] + loop + text[end:])
+    if uses != 2 or "__lowest_bit_bitmap" in text:
+        raise ValueError("the table of the lowest bits has other uses")
+    return text
+
+
+def hue_wheel(text: str) -> str:
+    """The colours of the factory's indicator modes. One part of each is full and one is dark, so only the third has
+    to be listed: 256 bytes instead of 768."""
+    start = text.index("uint8_t LED_Mix_Colour_Tab[256][3] = {\n")
+    end = text.index("};\n", start) + 3
+    colours = [tuple(map(int, c)) for c in re.findall(r"\{ *(\d+), *(\d+), *(\d+)\}", text[start:end])]
+    # up to which entry, the part that is full, the part that is listed
+    arcs = [(82, 0, 1), (113, 1, 0), (144, 1, 2), (175, 2, 1), (226, 2, 0), (256, 0, 2)]
+    listed = []
+    for n, colour in enumerate(colours):
+        _, full, third = next(arc for arc in arcs if n < arc[0])
+        listed.append(colour[third])
+        if colour != tuple(255 if part == full else colour[third] if part == third else 0 for part in range(3)):
+            raise ValueError(f"colour {n} of the indicator does not fit: {colour}")
+    if len(listed) != 256:
+        raise ValueError(f"{len(listed)} colours of the indicator instead of 256")
+    rows = "".join("    " + ", ".join(map(str, listed[n : n + 16])) + ",\n" for n in range(0, 256, 16))
+    code = "static const uint8_t Logo_Wheel[256] = {\n" + rows + "};\n\nstatic void Logo_Hue(uint8_t n) {\n"
+    code += "    uint8_t part[3] = {0, 0, 0}, full, third;\n"
+    for n, (limit, full, third) in enumerate(arcs):
+        condition = "" if limit == 256 else f"if (n < {limit}) "
+        code += ("    " if not n else " else ") + condition + "{\n" + f"        full = {full}, third = {third};\n    }}"
+    code += "\n    part[full]  = 255;\n    part[third] = Logo_Wheel[n];\n"
+    code += "    Logo_Pwm_R  = part[0];\n    Logo_Pwm_G  = part[1];\n    Logo_Pwm_B  = part[2];\n}\n"
+    text, uses = re.subn(
+        r"Logo_Pwm_R = LED_Mix_Colour_Tab\[(.+)\]\[0\];\n *Logo_Pwm_G = LED_Mix_Colour_Tab\[\1\]\[1\];\n"
+        r" *Logo_Pwm_B = LED_Mix_Colour_Tab\[\1\]\[2\];\n",
+        r"Logo_Hue(\1);\n",
+        text[:start] + "\0" + text[end:],
+    )
+    if uses != 5 or "LED_Mix_Colour_Tab" in text:
+        raise ValueError("the colours of the indicator have other uses")
+    return text.replace("\0", code)
+
+
+# path: [(old text, new text, how often the old text is there)]. A missing old text means "at the end". A function
+# gets the whole text and gives it back.
 CHANGES = {
     f"{KEYBOARD}/rules.mk": [
-        (None, "\n# Fidoo\nRGB_MATRIX_CUSTOM_KB = yes\nSRC += fidoo.c\n" + "".join(f"SRC += light/{n}.c\n" for n in ENGINE), 1),
+        (
+            None,
+            f"\n# Fidoo\nRGB_MATRIX_CUSTOM_KB = yes\nEXTRAFLAGS += {SMALLER}\nSRC += fidoo.c small.S\n"
+            + "".join(f"SRC += light/{n}.c\n" for n in ENGINE),
+            1,
+        ),
     ],
     f"{KEYBOARD}/config.h": [
         # The names of the factory's firmware: paired computers keep recognising the keyboard.
@@ -28,6 +91,8 @@ CHANGES = {
         (None, "\n#define RGB_MATRIX_DEFAULT_MODE RGB_MATRIX_CUSTOM_fidoo\n", 1),
     ],
     f"{KEYBOARD}/common/rdmctmzt_common.h": [
+        # Nothing is known about the charge at the first start, see user_battery.c.
+        ("#define INIT_BATT_NUMBER            (50)\n", "#define INIT_BATT_NUMBER            (0)\n", 1),
         ('#include "user_system.h"\n', '#include "user_system.h"\n#include "fidoo.h"\n', 1),
         # The keycodes in the order of the factory's firmware, so that a keymap from there stays right.
         ("    U_EE_CLR,\n    QMK_DEBOUNCE,\n#if LOGO_LED_ENABLE", "    U_EE_CLR,\n#if LOGO_LED_ENABLE", 1),
@@ -136,7 +201,21 @@ CHANGES = {
             "    adc_gain   = (uint16_t)(rise > 0 ? (3584 * 1024 + rise / 2) / rise : 1024);\n",
             1,
         ),
+        # On the cable the charge counts on from the saved value. After flashing there is none, so it gets measured.
+        ("    if (gpio_read_pin(ES_USB_POWER_IO)) {\n", "    if (gpio_read_pin(ES_USB_POWER_IO) && Keyboard_Info.Batt_Number) {\n", 1),
     ],
+    f"{KEYBOARD}/common/user_logo_custom.c": [hue_wheel],
+    "lib/chibios-contrib/os/hal/ports/ES32/LLD/USBv1/hal_usb_lld.c": [lowest_bit],
+    # A tick of the clock is a millisecond, so there is nothing to convert, and waiting takes no 64-bit division.
+    "platforms/chibios/timer.c": [
+        (
+            '#include "timer.h"\n',
+            '#include "timer.h"\n\n_Static_assert(CH_CFG_ST_FREQUENCY == 1000, "a tick is a millisecond");\n'
+            "#undef TIME_I2MS\n#define TIME_I2MS(ticks) (ticks)\n",
+            1,
+        ),
+    ],
+    "lib/chibios/os/rt/include/chtime.h": [("typedef uint64_t time_conv_t;\n", "typedef uint32_t time_conv_t;\n", 1)],
     "quantum/send_string/send_string.c": [
         ("while (isdigit(ascii_code)) {", "while (ascii_code >= '0' && ascii_code <= '9') {", 1),
     ],
@@ -161,7 +240,11 @@ def changed(raw: bytes, changes) -> bytes:
     text = raw.decode("latin-1")
     windows = "\r\n" in text
     text = text.replace("\r\n", "\n")
-    for old, new, times in changes:
+    for change in changes:
+        if callable(change):
+            text = change(text)
+            continue
+        old, new, times = change
         if old is None:
             text = text.rstrip("\n") + "\n" + new
             continue
@@ -188,7 +271,7 @@ def main() -> None:
     for path, data in results.items():
         (qmk / path).write_bytes(data)
     keyboard = qmk / KEYBOARD
-    for name in ("fidoo.c", "fidoo.h", "rgb_matrix_kb.inc", "spots.h"):
+    for name in ("fidoo.c", "fidoo.h", "small.S", "rgb_matrix_kb.inc", "spots.h"):
         shutil.copy(here / name, keyboard / name)
     (keyboard / "light").mkdir(exist_ok=True)
     for file in (here.parent.parent / "light").glob("*.[ch]"):

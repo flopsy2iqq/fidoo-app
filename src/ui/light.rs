@@ -59,18 +59,18 @@ pub struct LightPage {
 
 const SIDE: f32 = 280.0;
 /// A moment at which every factory effect has something to show. Resting miniatures are frozen here.
-const STILL: f32 = 5.3;
-const DARK: [Rgb; LAMPS] = [[0; 3]; LAMPS];
+pub(super) const STILL: f32 = 5.3;
+pub(super) const DARK: [Rgb; LAMPS] = [[0; 3]; LAMPS];
 /// The keys at full brightness. Every firmware brings this down to its own limit, so there is nothing to protect.
 /// CIDOO's files for VIA stop at 160 or 200, and with them VIA never gets that bright.
-const FULL: u8 = 255;
-const OWN: [Rgb; LAMPS] = [[255, 0, 60], [255, 120, 0], [0, 110, 255]];
+pub(super) const FULL: u8 = 255;
+pub(super) const OWN: [Rgb; LAMPS] = [[255, 0, 60], [255, 120, 0], [0, 110, 255]];
 
 /// Ready colours: hue and saturation as the keyboard stores them.
 const SWATCHES: [(u8, u8); 10] =
     [(0, 0), (0, 255), (14, 255), (28, 230), (60, 255), (85, 255), (118, 230), (145, 255), (178, 230), (222, 200)];
 
-fn lamp_kind(model: Model, effect: u8) -> LampKind {
+pub(super) fn lamp_kind(model: Model, effect: u8) -> LampKind {
     use LampKind::*;
     match (model, effect) {
         (Model::Qk61V1, 1) => Solid,
@@ -86,7 +86,7 @@ fn lamp_kind(model: Model, effect: u8) -> LampKind {
 }
 
 /// Screens show dark colours much darker than LEDs do, so the preview is lifted.
-fn seen(brightness: u8, max: u8) -> f32 {
+pub(super) fn seen(brightness: u8, max: u8) -> f32 {
     (brightness as f32 / max as f32).clamp(0.0, 1.0).powf(0.5)
 }
 
@@ -98,14 +98,14 @@ fn resting(c: Color32) -> Color32 {
 }
 
 /// The three lights that a factory effect of the indicator shows.
-fn factory_lights(work: &Work, light: Light, value: f32, seconds: f32) -> [Rgb; LAMPS] {
+pub(super) fn factory_lights(work: &Work, light: Light, value: f32, seconds: f32) -> [Rgb; LAMPS] {
     let fast = work.board.lamp.as_ref().map_or(1, |l| l.max_speed) as f32;
     let look = effects::Lamp { kind: lamp_kind(work.board.model, light.effect), speed: light.speed as f32 / fast };
     [1.0, 3.0, 5.0].map(|n| effects::lamp(light.effect as usize, look, light, value, n / 6.0, seconds))
 }
 
 /// Colours of the keys that the indicator stands next to, from top to bottom.
-fn beside(work: &Work, colours: &[Rgb]) -> [Rgb; LAMPS] {
+pub(super) fn beside(work: &Work, colours: &[Rgb]) -> [Rgb; LAMPS] {
     let rows = work.grid.rows.max(1) - 1;
     [0, rows / 2, rows].map(|row| {
         let last = (0..work.grid.spots.len()).rev().find(|i| work.grid.spots[*i].row == row);
@@ -114,13 +114,17 @@ fn beside(work: &Work, colours: &[Rgb]) -> [Rgb; LAMPS] {
 }
 
 impl LightPage {
-    /// The light of the keys that is on the screen.
+    /// The light of the keys that is on the screen. One from a later firmware than this app counts as switched off.
     pub fn keys(&self, work: &Work) -> Light {
-        self.trial.or(work.draft.light()).unwrap_or_default()
+        let known = |l: &Light| Source::of(l.effect).is_known(&work.board, false);
+        let light = self.trial.or(work.draft.light()).unwrap_or_default();
+        if known(&light) { light } else { Light { effect: 0, ..light } }
     }
 
-    fn lamp(&self, work: &Work) -> Option<Light> {
-        self.lamp_trial.or(work.draft.lamp())
+    pub fn lamp(&self, work: &Work) -> Option<Light> {
+        let known = |l: &Light| Source::of(l.effect).is_known(&work.board, true);
+        let light = self.lamp_trial.or(work.draft.lamp());
+        light.map(|l| if known(&l) { l } else { Light { effect: 0, ..l } })
     }
 
     /// The miniature of this light will be drawn anew.
@@ -135,7 +139,7 @@ impl App {
     pub fn glowing_keyboard(&mut self, ui: &mut Ui, work: &mut Work, width: f32) {
         let time = ui.input(|i| i.time);
         let seconds = time as f32;
-        let facts = self.facts(work);
+        let facts = self.facts(work, self.text());
         let held = self.held(work);
         let light = self.light.keys(work);
         let lamp = work.board.lamp.as_ref().and(self.light.lamp(work));
@@ -303,7 +307,7 @@ impl App {
         }
     }
 
-    fn light_lamp(&mut self, work: &mut Work, light: Light) {
+    pub fn light_lamp(&mut self, work: &mut Work, light: Light) {
         let source = Source::of(light.effect);
         if !work.plays_lamp(source) {
             self.light.lamp_trial = Some(light);
@@ -322,8 +326,8 @@ impl App {
         self.send_light(work, channel::LAMP, light);
     }
 
-    fn send_text(&mut self, work: &Work) {
-        let facts = self.facts(work);
+    pub fn send_text(&mut self, work: &Work) {
+        let facts = self.facts(work, self.text());
         self.send_extra(work, Order::Text(facts.text().to_vec()));
     }
 
@@ -429,7 +433,7 @@ impl App {
     /// A tiny keyboard that plays the light with the user's own colour and speed.
     fn miniature(&mut self, ui: &mut Ui, work: &Work, source: Source, light: Light, on: bool, width: f32) -> Response {
         let seconds = ui.input(|i| i.time) as f32;
-        let facts = self.facts(work);
+        let facts = self.facts(work, self.text());
         let name = match source {
             Source::Factory(n) => work.board.effect(n).name(),
             Source::Mode(n) => MODES[n as usize].name(),
@@ -558,7 +562,7 @@ impl App {
         let on = now.effect == source.number();
         let seconds = ui.input(|i| i.time) as f32;
         let light = if on { now } else { self.dressed(now, source, true) };
-        let facts: Facts = self.facts(work);
+        let facts: Facts = self.facts(work, self.text());
         let own = self.settings.own.unwrap_or(OWN);
         let passed = self.light.passed;
         let near = self.light.act.as_ref().map_or(DARK, |a| beside(work, &a.colours));
@@ -768,7 +772,7 @@ impl App {
 }
 
 /// The name under which colour and speed of a light are kept.
-fn wardrobe(source: Source, lamp: bool) -> String {
+pub(super) fn wardrobe(source: Source, lamp: bool) -> String {
     let name = match source {
         Source::Factory(_) => "factory",
         Source::Mode(n) if lamp => LAMP_MODES.get(n as usize).map_or("?", |m| m.id),

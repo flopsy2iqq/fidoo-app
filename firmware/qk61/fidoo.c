@@ -14,6 +14,7 @@
 #include "common/rdmctmzt_common.h"
 #include "eeconfig.h"
 #include "eeprom.h"
+#include "nvm_dynamic_keymap.h"
 #include "nvm_eeprom_eeconfig_internal.h"
 #include "nvm_via.h"
 #include "raw_hid.h"
@@ -46,15 +47,21 @@ static bool     loader_due;
 
 /* ------------------------------------------------------------------------------------------ the store */
 
-/* Below the emulated EEPROM there is free flash memory; ten of its pages are used. All these addresses count
- * from the start of the flash memory, where the loader sits. The running program sees itself at 0 instead. */
+/* The loader has the first 32 KB of the flash memory, the program follows, and from 0x1BE00 on lies the emulated
+ * EEPROM. The last seven pages before it are used here. The factory's firmware leaves them alone, but the loader does
+ * not: when Windows puts files of its own on the loader's drive, they end up behind the program. So whatever is
+ * neither a whole record nor a whole page of drawings gets erased as soon as its place is needed. All these addresses
+ * count from the start of the flash memory. The running program sees itself at 0 instead. */
 #define STORE_PAGE 0x200u
-#define DRAWINGS 0x1AA00u /* eight pages with a drawing each */
+#define DRAWINGS 0x1B000u /* a page for every two drawings, and one to spare */
 #define RECORDS 0x1BA00u  /* two pages with eight records of settings each */
 #define STORE_END 0x1BE00u
 #define RECORD_COUNT 16
 #define SLOTS 8
+#define PAIRS (SLOTS / 2)
+#define DRAWING_PAGES ((RECORDS - DRAWINGS) / STORE_PAGE)
 #define SLOT_SIZE 256u
+#define INFO (STORE_PAGE - 4) /* a page with drawings ends with what is on it, the mark and the checksum */
 #define PICTURE_SIZE (offsetof(light_picture, keys) + SPOT_COUNT * sizeof(light_rgb))
 #define BASE (((SYSCFG->REMAP & SYSCFG_REMAP_REALBASE_MSK) >> SYSCFG_REMAP_REALBASE_POSS) << 12)
 
@@ -79,7 +86,8 @@ typedef struct {
 } settings_t;
 
 _Static_assert(sizeof(settings_t) == 64, "a record takes 64 bytes");
-_Static_assert(PICTURE_SIZE <= SLOT_SIZE - 4, "a drawing and its seal fit into a slot");
+_Static_assert(PICTURE_SIZE <= SLOT_SIZE - 4, "two drawings and the end of the page fit into a page");
+_Static_assert(DRAWING_PAGES == PAIRS + 1, "one page is always to spare");
 
 static const settings_t fresh = {
     .mark       = MARK,
@@ -108,7 +116,8 @@ static union {
 } canvas;
 static uint8_t canvas_slot = NOTHING;
 static bool    canvas_changed;
-static uint8_t drawn; /* a bit for every slot with a drawing in it */
+static uint8_t drawn;          /* a bit for every slot with a drawing in it */
+static uint8_t home[PAIRS] = {NOTHING, NOTHING, NOTHING, NOTHING}; /* the page with the drawings of a pair */
 
 #ifndef FIDOO_TEST
 static const void *stored(uint32_t address) { return (const void *)(address - BASE); }
@@ -120,9 +129,8 @@ static uint32_t image_size(void) {
 }
 #endif
 
-static uint8_t checksum(const void *from, uint16_t size) {
+static uint8_t checksum(uint8_t sum, const void *from, uint16_t size) {
     const uint8_t *bytes = from;
-    uint8_t        sum   = 0x5A;
     while (size--) sum = (uint8_t)((sum << 1 | sum >> 7) ^ *bytes++);
     return sum;
 }
@@ -165,15 +173,21 @@ static void program(uint32_t address, const uint32_t *words, uint16_t size) {
     }
 }
 
-static uint32_t slot_address(uint8_t slot) { return DRAWINGS + slot * STORE_PAGE; }
+static uint32_t page_address(uint8_t page) { return DRAWINGS + page * STORE_PAGE; }
 
-static uint8_t seal_of(const uint8_t *slot) { return checksum(slot, SLOT_SIZE - 1); }
+/* A drawing in the flash memory. Its pair must have a home. */
+static const uint8_t *drawing(uint8_t slot) { return (const uint8_t *)stored(page_address(home[slot / 2])) + slot % 2 * SLOT_SIZE; }
 
-static bool sealed(const uint8_t *slot) {
-    return slot[SLOT_SIZE - 4] == (MARK & 0xFF) && slot[SLOT_SIZE - 3] == MARK >> 8 && slot[SLOT_SIZE - 1] == seal_of(slot);
+/* Which pair lies on a page, which of its two drawings are there, and a number that grows with every writing. */
+static uint8_t info_of(uint8_t pair, uint8_t there, uint8_t turn) { return pair | there << 2 | turn << 4; }
+static uint8_t info_at(uint8_t page) { return ((const uint8_t *)stored(page_address(page)))[INFO]; }
+
+static bool whole(uint8_t page) {
+    const uint8_t *bytes = stored(page_address(page));
+    return bytes[INFO + 1] == (MARK & 0xFF) && bytes[INFO + 2] == MARK >> 8 && bytes[INFO + 3] == checksum(0x5A, bytes, INFO + 3);
 }
 
-static uint8_t check_of(const settings_t *s) { return checksum(&s->number, sizeof *s - offsetof(settings_t, number)); }
+static uint8_t check_of(const settings_t *s) { return checksum(0x5A, &s->number, sizeof *s - offsetof(settings_t, number)); }
 
 /* Every change goes into the next free place, so the memory wears evenly and a pulled cable costs the last change
  * at most. */
@@ -198,20 +212,41 @@ static void save_settings(void) {
     }
 }
 
-/* Puts the canvas into its slot, or empties the slot. */
+/* Puts the canvas into its slot, or empties the slot. The two drawings of a pair go to the page that is to spare,
+ * and only then their old page is erased. So whenever the power fails, one of the two is whole. */
 static void write_slot(uint8_t slot, bool keep) {
-    const uint32_t address = slot_address(slot);
+    const uint8_t  pair = slot / 2, bit = 1 << slot % 2, old = home[pair];
+    const uint8_t *from  = old == NOTHING ? NULL : stored(page_address(old));
+    uint8_t        there = from ? from[INFO] >> 2 & 3 : 0, page = 0, sum = 0x5A;
     if (!storable) return;
-    if (record_place == NOTHING) save_settings(); /* from a record the next start sees whose memory this is */
-    if (keep) {
-        canvas.bytes[SLOT_SIZE - 4] = MARK & 0xFF;
-        canvas.bytes[SLOT_SIZE - 3] = MARK >> 8;
-        canvas.bytes[SLOT_SIZE - 1] = seal_of(canvas.bytes);
-        if (!memcmp(canvas.bytes, stored(address), SLOT_SIZE)) return;
-    }
+    if (keep ? there & bit && !memcmp(canvas.bytes, drawing(slot), PICTURE_SIZE) : !(there & bit)) return;
+    there ^= keep ? bit & ~there : bit;
+
     settle();
-    erase(address);
-    if (keep) program(address, canvas.words, SLOT_SIZE);
+    home[pair] = NOTHING;
+    if (there) {
+        while (memchr(home, page, PAIRS) || page == old) page++;
+        erase(page_address(page));
+        for (uint16_t at = 0; at < STORE_PAGE; at += 64) {
+            const uint8_t half = at / SLOT_SIZE;
+            union {
+                uint8_t  bytes[64];
+                uint32_t words[16];
+            } part;
+            if (!(there >> half & 1)) memset(&part, 0xFF, sizeof part);
+            else memcpy(&part, (half == slot % 2 ? canvas.bytes + at % SLOT_SIZE : from + at), sizeof part);
+            if (at + 64 == STORE_PAGE) {
+                part.bytes[60] = info_of(pair, there, from ? (from[INFO] >> 4) + 1 : 0);
+                part.bytes[61] = MARK & 0xFF;
+                part.bytes[62] = MARK >> 8;
+                part.bytes[63] = checksum(sum, &part, 63);
+            }
+            sum = checksum(sum, &part, sizeof part);
+            program(page_address(page) + at, part.words, sizeof part);
+        }
+        home[pair] = page;
+    }
+    if (from) erase(page_address(old));
 }
 
 static void save_canvas(void) {
@@ -225,7 +260,7 @@ static void open_canvas(uint8_t slot) {
     if (!storable && canvas_slot != NOTHING) drawn &= ~(1 << canvas_slot); /* there was no room for it */
     memset(&canvas, 0, sizeof canvas);
     if (storable && (drawn >> slot & 1)) {
-        memcpy(canvas.bytes, stored(slot_address(slot)), SLOT_SIZE);
+        memcpy(canvas.bytes, drawing(slot), PICTURE_SIZE);
     } else {
         canvas.picture.under = LIGHT_NONE;
     }
@@ -245,16 +280,17 @@ static void load(void) {
         }
     }
     if (settings.length > LIGHT_TEXT) settings.length = 0;
-    if (record_place == NOTHING) {
-        /* The first start. If these pages are not empty they belong to somebody else and are left alone. A record
-         * whose writing was cut off is no stranger. */
-        for (uint32_t page = DRAWINGS; page < STORE_END; page += STORE_PAGE) {
-            if (!blank(page, STORE_PAGE) && *(const uint16_t *)stored(page) != MARK) storable = false;
-        }
-        return;
+    for (uint8_t page = 0; page < DRAWING_PAGES; page++) {
+        if (!whole(page)) continue;
+        uint8_t *place = &home[info_at(page) & 3], old = *place;
+        *place = page;
+        if (old == NOTHING) continue;
+        /* The power failed between the writing of the new page and the erasing of the old one. */
+        if ((uint8_t)(info_at(page) - info_at(old)) >> 4 > 7) *place = old, old = page;
+        erase(page_address(old));
     }
-    for (uint8_t slot = 0; slot < SLOTS; slot++) {
-        if (sealed(stored(slot_address(slot)))) drawn |= 1 << slot;
+    for (uint8_t pair = 0; pair < PAIRS; pair++) {
+        if (home[pair] != NOTHING) drawn |= (info_at(home[pair]) >> 2 & 3) << pair * 2;
     }
 }
 
@@ -278,7 +314,7 @@ static uint8_t lamp_now(void) {
 static const light_picture *shown(void) {
     const uint8_t slot = settings.keys - FIRST_DRAWING;
     if (settings.keys < FIRST_DRAWING || slot >= SLOTS || !(drawn >> slot & 1)) return NULL;
-    return slot == canvas_slot ? &canvas.picture : stored(slot_address(slot));
+    return slot == canvas_slot ? &canvas.picture : (const light_picture *)drawing(slot);
 }
 
 static void move_keys(uint16_t passed) {
@@ -631,7 +667,7 @@ void fidoo_radio_answer(const uint8_t *data, uint8_t length) {
 /* ------------------------------------------------------------------------------------- the talk with the app */
 
 #define CHANNEL 0x46
-enum { HELLO = 1, STATE, SLEEP, TEXT, OWN, PICTURE, LOADER };
+enum { HELLO = 1, STATE, SLEEP, TEXT, OWN, PICTURE, LOADER, LAYER };
 
 #define TEXT_PART 27
 #define PICTURE_PART 25
@@ -656,6 +692,7 @@ static bool tell(uint8_t id, uint8_t *v) {
             v[3] = drawn;
             v[4] = settings.dark;
             v[5] = settings.sleep;
+            v[6] = Keyboard_Info.Mac_Win_Mode;
             return true;
         case SLEEP:
             v[0] = settings.dark;
@@ -681,7 +718,7 @@ static bool tell(uint8_t id, uint8_t *v) {
                 v[3] = 0;
                 return true;
             }
-            memcpy(&v[4], (slot == canvas_slot ? canvas.bytes : (const uint8_t *)stored(slot_address(slot))) + at, n);
+            memcpy(&v[4], (slot == canvas_slot ? canvas.bytes : drawing(slot)) + at, n);
             return true;
         }
         default:
@@ -730,6 +767,19 @@ static bool change(uint8_t id, const uint8_t *v) {
             return true;
         case PICTURE:
             return change_picture(v[0], v[1] | v[2] << 8, v[3], &v[4]);
+        case LAYER:
+            /* Which layer lies at the bottom, the one for Windows or the one for the Mac. The keyboard has a key for
+             * it, but the user's own keymap may lack that. */
+            if (v[0] > 1) return false;
+            Keyboard_Info.Mac_Win_Mode = v[0];
+            if (v[0]) {
+                Keyboard_Info.Win_Lock = INIT_WIN_NLOCK;
+                layer_on(1);
+            } else {
+                layer_off(1);
+            }
+            Save_Flash_Set();
+            return true;
         case LOADER:
             /* The loader shows up as a drive on the cable, so without the cable it is a dead end. */
             if (memcmp(v, "LOAD", 4) || Keyboard_Info.Key_Mode != QMK_USB_MODE) return false;
@@ -833,12 +883,30 @@ void housekeeping_task_kb(void) {
 /* Holding Esc while the cable is plugged in opens the loader. QMK would wipe the keymap on the way. */
 void bootmagic_reset_eeprom(void) {}
 
+/* 0.0.6 numbers its own keys in another order than 0.0.2 and this firmware. */
+static uint16_t renumbered(uint16_t keycode) {
+    const uint16_t n = keycode - USER_DEFINE_KEY;
+    if (n < 8 || n > 22) return keycode;
+    if (n < 10) return KC_NO; /* its two keys for sleep */
+    if (n == 10) return RGB_RTOG;
+    if (n == 11) return QMK_DEBOUNCE;
+    return keycode - 2;
+}
+
 /* The factory's firmware keeps the keymap in the same place and the same form. Only the marks around it differ,
  * and QMK would clear everything because of them. */
 static void adopt_keymap(void) {
     uint8_t mark[3];
     nvm_via_read_magic(&mark[0], &mark[1], &mark[2]);
-    if (eeprom_read_word(EECONFIG_MAGIC) != 0xFEE6 || mark[0] != 0x24 || mark[1] != 0x11 || mark[2] != 0x07) return;
+    if (eeprom_read_word(EECONFIG_MAGIC) != 0xFEE6) return;
+    if (mark[0] == 0x25 && mark[1] == 0x08 && mark[2] == 0x02) { /* 0.0.6 */
+        for (uint16_t n = 0; n < DYNAMIC_KEYMAP_LAYER_COUNT * MATRIX_ROWS * MATRIX_COLS; n++) {
+            const uint8_t layer = n / (MATRIX_ROWS * MATRIX_COLS), row = n / MATRIX_COLS % MATRIX_ROWS, col = n % MATRIX_COLS;
+            nvm_dynamic_keymap_update_keycode(layer, row, col, renumbered(nvm_dynamic_keymap_read_keycode(layer, row, col)));
+        }
+    } else if (mark[0] != 0x24 || mark[1] != 0x11 || mark[2] != 0x07) { /* 0.0.2 */
+        return;
+    }
 
     const debug_config_t  debug  = {0};
     const keymap_config_t keymap = {.nkro = true, .oneshot_enable = true, .autocorrect_enable = true};

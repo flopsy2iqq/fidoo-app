@@ -1,5 +1,5 @@
-//! Fetches firmware for the QK61 V2 and checks it byte for byte: the factory's from CIDOO's own site
-//! and Fidoo's from the page of this version of the app.
+//! Fetches firmware for the QK61 V2 and checks it byte for byte: Fidoo's and the newer of the factory's from the page
+//! of the app, the older of the factory's from CIDOO's own site.
 //! The app never flashes anything itself: it hands over a verified file and explains the steps.
 
 use sha2::{Digest, Sha256};
@@ -14,8 +14,11 @@ const OWN_SHA: Option<&str> = option_env!("FIDOO_FIRMWARE_SHA");
 /// Year after 2000, month and day of the Fidoo firmware that belongs to this version of the app.
 const OWN_DATE: &str = env!("FIDOO_FIRMWARE_DATE");
 
-/// The version of the only firmware that the factory has published for the QK61 V2, called V0102.
-pub const FACTORY_VERSION: u16 = 0x0002;
+const PROJECT: &str = env!("CARGO_PKG_REPOSITORY");
+
+/// The versions of the factory's firmware that can go back into a QK61 V2, the newer one first. CIDOO has published
+/// only the older one and calls it V0102. The newer one was read out of a keyboard that was sold with it.
+pub const FACTORY: [u16; 2] = [0x0006, 0x0002];
 
 /// The way QMK writes a version from the USB descriptor.
 pub fn dotted(version: u16) -> String {
@@ -42,7 +45,17 @@ pub fn own_date() -> [u8; 3] {
 }
 
 impl Image {
-    pub fn factory() -> Image {
+    /// One of the versions in `FACTORY`.
+    pub fn factory(version: u16) -> Image {
+        if version == FACTORY[0] {
+            // It has a release of its own, so it stays where it is when the app gets new versions.
+            return Image {
+                url: format!("{PROJECT}/releases/download/qk61-v2-0.0.6/cidoo-qk61-v2-0.0.6.bin"),
+                archive: None,
+                sha: "f98a77ce8ea8d30349b5c9907ecd02193a25e0396835ea35fb8849b08d7d9ffe",
+                file: "QK61_V2_factory_0.0.6.bin",
+            };
+        }
         Image {
             url: "https://cdn.shopify.com/s/files/1/0691/8337/3602/files/CIDOO_QK61_V2.zip?v=1731547682".into(),
             archive: Some("bcaeeaf347a73a9726d020f4f98579f5ba1ec7ca7dd29f393b2f1c23cbb01d5a"),
@@ -54,8 +67,8 @@ impl Image {
     pub fn own() -> Option<Image> {
         const FILE: &str = "fidoo-firmware-qk61-v2.bin";
         let sha = OWN_SHA.filter(|s| s.len() == 64)?;
-        let (project, version) = (env!("CARGO_PKG_REPOSITORY"), env!("CARGO_PKG_VERSION"));
-        Some(Image { url: format!("{project}/releases/download/v{version}/{FILE}"), archive: None, sha, file: FILE })
+        let version = env!("CARGO_PKG_VERSION");
+        Some(Image { url: format!("{PROJECT}/releases/download/v{version}/{FILE}"), archive: None, sha, file: FILE })
     }
 
     /// A file from an earlier download, if it is still intact.
@@ -95,6 +108,13 @@ impl Image {
     }
 }
 
+/// Puts the factory's firmware on the disk, the newer one if it can be had. This comes before anything else goes into
+/// the keyboard, so the way back is there even without the internet.
+pub fn way_back(dir: &Path) -> Result<PathBuf, String> {
+    let [newer, older] = FACTORY.map(Image::factory);
+    newer.fetch(dir).or_else(|_| older.fetch(dir))
+}
+
 fn download(url: &str) -> Result<Vec<u8>, String> {
     // The aws-lc provider needs a C toolchain with an assembler, ring builds everywhere.
     #[allow(deprecated)]
@@ -112,8 +132,9 @@ mod tests {
 
     #[test]
     fn a_changed_file_is_refused() {
-        assert!(Image::factory().unpack(b"PK something else".to_vec()).is_err());
-        let bare = Image { archive: None, ..Image::factory() };
+        let [newer, older] = FACTORY.map(Image::factory);
+        assert!(newer.unpack(b"something else".to_vec()).is_err() && older.unpack(b"PK something else".to_vec()).is_err());
+        let bare = Image { archive: None, ..older };
         assert!(bare.unpack(b"something else".to_vec()).is_err());
         let known = Image { sha: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", ..bare };
         assert_eq!(known.unpack(b"hello".to_vec()).unwrap(), b"hello");
@@ -130,7 +151,7 @@ mod tests {
     #[ignore]
     fn the_real_files_still_download_and_match() {
         let dir = std::env::temp_dir().join(format!("fidoo-firmware-{}", std::process::id()));
-        for image in [Some(Image::factory()), Image::own()].into_iter().flatten() {
+        for image in FACTORY.map(Image::factory).into_iter().chain(Image::own()) {
             assert!(image.fetch(&dir).unwrap().is_file());
         }
     }

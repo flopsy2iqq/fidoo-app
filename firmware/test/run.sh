@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 mkdir "$out/common"
-for header in common/rdmctmzt_common action eeconfig eeprom nvm_eeprom_eeconfig_internal nvm_via raw_hid via; do
+for header in common/rdmctmzt_common action eeconfig eeprom nvm_dynamic_keymap nvm_eeprom_eeconfig_internal nvm_via raw_hid via; do
     echo '#include "stub.h"' > "$out/$header.h"
 done
 echo '#include "fidoo.h"' >> "$out/common/rdmctmzt_common.h"

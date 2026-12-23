@@ -8,11 +8,22 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// How a firmware takes and tells the brightness of the keys.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scale {
+    Exact,
+    /// Kept on a scale up to 200, taken and told on one up to 255.
+    Scaled,
+    /// Told on a scale up to 255, but taken as it is kept, up to 200.
+    Bare,
+}
+
 pub struct Memory {
     pub cols: u8,
     pub layers: Vec<Vec<u16>>,
     pub knob: Vec<[u16; 2]>,
     pub light: [[u8; 2]; 32],
+    pub scale: Scale,
     pub macros: Vec<u8>,
     pub writes: usize,
     pub version: u16,
@@ -37,7 +48,7 @@ impl DemoKeyboard {
     pub fn new(model: Model) -> Self {
         let board = Board::new(model);
         let mut light = [[0u8; 2]; 32];
-        light[3 * 4] = [130, 0];
+        light[3 * 4] = [204, 0];
         light[3 * 4 + 1] = [17, 0];
         light[3 * 4 + 2] = [110, 0];
         light[3 * 4 + 3] = [150, 220];
@@ -50,6 +61,7 @@ impl DemoKeyboard {
             layers: crate::keycodes::default_layers(&board),
             knob: vec![[0x00AA, 0x00A9]; 4],
             light,
+            scale: Scale::Exact,
             macros: example_macros(),
             writes: 0,
             version: 12,
@@ -101,6 +113,7 @@ impl Memory {
                 place.resize(if n == 0 { 0 } else { self.picture_size }, 0);
                 place.iter_mut().skip(at).zip(&d[4..4 + n]).for_each(|(b, new)| *b = *new);
             }
+            extra::LAYER if d[0] < 2 => f.mac = Some(d[0] == 1),
             extra::LOADER if d[..4] == *b"LOAD" && f.link == 0 => self.loader = true,
             _ => return false,
         }
@@ -116,7 +129,7 @@ impl Memory {
             ]),
             extra::STATE => {
                 let drawn = self.pictures.iter().rev().fold(0, |mask, p| mask << 1 | !p.is_empty() as u8);
-                out[..6].copy_from_slice(&[f.battery, f.charging as u8, f.link, drawn, f.dark, f.sleep]);
+                out[..7].copy_from_slice(&[f.battery, f.charging as u8, f.link, drawn, f.dark, f.sleep, (f.mac == Some(true)) as u8]);
             }
             extra::PICTURE => {
                 let (at, n) = (u16::from_le_bytes([out[1], out[2]]) as usize, out[3] as usize);
@@ -143,6 +156,9 @@ fn example_macros() -> Vec<u8> {
     ];
     encode(&list, 512).unwrap_or_default()
 }
+
+/// The place of the brightness of the keys.
+const BRIGHTNESS: usize = 3 * 4;
 
 fn at(channel: u8, id: u8) -> Option<usize> {
     (matches!(channel, 2 | 3) && (1..=4).contains(&id)).then(|| channel as usize * 4 + id as usize - 1)
@@ -172,10 +188,13 @@ impl Transport for DemoKeyboard {
                 }
             }
             0x07 => match at(p[1], p[2]) {
+                Some(BRIGHTNESS) if m.scale == Scale::Scaled => m.light[BRIGHTNESS][0] = (p[3] as u16 * 200 >> 8) as u8,
+                Some(BRIGHTNESS) if m.scale == Scale::Bare => m.light[BRIGHTNESS][0] = p[3].min(200),
                 Some(i) => m.light[i] = [p[3], p[4]],
                 None => r[0] = 0xFF,
             },
             0x08 => match at(p[1], p[2]) {
+                Some(BRIGHTNESS) if m.scale != Scale::Exact => r[3] = (m.light[BRIGHTNESS][0] as u16 * 255 / 200) as u8,
                 Some(i) => r[3..5].copy_from_slice(&m.light[i]),
                 None => r[0] = 0xFF,
             },

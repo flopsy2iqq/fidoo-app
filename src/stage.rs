@@ -1,8 +1,9 @@
 //! Plays lights on the screen, whatever they come from.
 
 use crate::app::Work;
-use crate::board::FxGroup;
+use crate::board::{Board, FxGroup};
 use crate::draft::Light;
+use crate::drawing::SLOTS;
 use crate::effects;
 use crate::engine::{Facts, LAMP_MODES, LAMPS, LampPlayer, Look, MODES, MOTIONS, NONE, Picture, Player, Rgb};
 
@@ -37,6 +38,17 @@ impl Source {
     pub fn is_factory(self) -> bool {
         matches!(self, Source::Factory(_))
     }
+
+    /// Whether this version of the app knows such a light of the keys, or of the indicator.
+    pub fn is_known(self, board: &Board, lamp: bool) -> bool {
+        let (n, known) = match self {
+            Source::Factory(n) if lamp => (n, board.lamp.as_ref().map_or(0, |l| l.effects.len())),
+            Source::Factory(n) => (n, board.effects.len()),
+            Source::Mode(n) => (n, if lamp { LAMP_MODES.len() } else { MODES.len() }),
+            Source::Drawing(n) => (n, if lamp { 0 } else { SLOTS }),
+        };
+        (n as usize) < known
+    }
 }
 
 /// Seconds between two keys of the imaginary typist.
@@ -68,6 +80,8 @@ fn look(light: Light, value: f32) -> Look {
 pub struct Act {
     pub source: Source,
     pub colours: Vec<Rgb>,
+    /// The drawing that is played, if it is not one of those in the keyboard.
+    own: Option<Picture>,
     player: Player,
     wait: f32,
     spare: f32,
@@ -81,17 +95,27 @@ fn picture_of(source: Source, work: &Work) -> Option<&Picture> {
 }
 
 /// The engine mode that a source runs, if any.
-fn mode_of(source: Source, work: &Work) -> u8 {
+fn mode_of(source: Source, picture: Option<&Picture>) -> u8 {
     match source {
         Source::Mode(n) => n,
-        _ => picture_of(source, work).map_or(NONE, |p| p.under),
+        _ => picture.map_or(NONE, |p| p.under),
     }
 }
 
 impl Act {
     pub fn new(source: Source, work: &Work) -> Act {
-        let player = Player::new(mode_of(source, work), 7919 * (source.number() as u32 + 1));
-        Act { source, colours: vec![], player, wait: 0.0, spare: 0.0 }
+        Act::with(source, work, None)
+    }
+
+    /// `own` is a drawing that does not lie in the keyboard.
+    pub fn with(source: Source, work: &Work, own: Option<Picture>) -> Act {
+        let mode = mode_of(source, own.as_ref().or(picture_of(source, work)));
+        let player = Player::new(mode, 7919 * (source.number() as u32 + 1));
+        Act { source, colours: vec![], own, player, wait: 0.0, spare: 0.0 }
+    }
+
+    fn picture(&self, work: &Work) -> Option<Picture> {
+        self.own.or_else(|| picture_of(self.source, work).copied())
     }
 
     /// Whether this light is about pressed keys and needs somebody to press them.
@@ -107,7 +131,7 @@ impl Act {
     /// Goes straight to a moment that shows what the light is like.
     pub fn rehearse(&mut self, work: &Work, facts: &Facts, light: Light) {
         let until = MODES.get(self.player.mode as usize).map_or(5_300, |m| m.telling());
-        let typing = self.is_about_typing(picture_of(self.source, work));
+        let typing = self.is_about_typing(self.picture(work).as_ref());
         for _ in 0..until / 40 {
             if typing && types(&mut self.wait, 0.04) {
                 self.player.type_something(&work.grid);
@@ -125,11 +149,12 @@ impl Act {
             self.colours = effects::frame(work.board.effect(n), light, value, &work.spots, seconds);
             return;
         }
-        if self.player.mode != mode_of(self.source, work) {
+        let picture = self.picture(work);
+        let picture = picture.as_ref();
+        if self.player.mode != mode_of(self.source, picture) {
             // The user has put another mode under the drawing.
-            *self = Act::new(self.source, work);
+            *self = Act::with(self.source, work, self.own);
         }
-        let picture = picture_of(self.source, work);
         if typist && self.is_about_typing(picture) && types(&mut self.wait, passed) {
             self.player.type_something(&work.grid);
         }

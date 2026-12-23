@@ -25,6 +25,11 @@ enum Edit {
 }
 
 impl MacroPage {
+    /// The next key that is pressed goes into a macro.
+    pub fn is_listening(&self) -> bool {
+        self.listening.is_some()
+    }
+
     /// False when the memory holds something this editor would lose.
     fn refresh(&mut self, raw: &[u8], count: usize) -> bool {
         if self.raw != raw || self.list.is_empty() {

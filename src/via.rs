@@ -36,6 +36,7 @@ pub mod extra {
     pub const OWN: u8 = 5;
     pub const PICTURE: u8 = 6;
     pub const LOADER: u8 = 7;
+    pub const LAYER: u8 = 8;
 }
 
 /// What the Fidoo firmware tells about itself and the keyboard.
@@ -51,7 +52,7 @@ pub struct Fidoo {
     pub slots: u8,
     /// Year after 2000, month and day of the build.
     pub build: [u8; 3],
-    /// Whether it keeps its settings when the power goes. It does not where the memory holds somebody else's data.
+    /// Whether it keeps its settings when the power goes. The first builds could not on real keyboards.
     pub storable: bool,
     /// Percent.
     pub battery: u8,
@@ -63,6 +64,9 @@ pub struct Fidoo {
     pub sleep: u8,
     /// Bit n is set while place n holds a drawing.
     pub drawn: u8,
+    /// Whether the keyboard is in the mode for the Mac and not in the one for Windows, so that another layer lies at
+    /// the bottom. The first builds do not tell it.
+    pub mac: Option<bool>,
 }
 
 mod cmd {
@@ -223,10 +227,21 @@ impl Via {
         Ok(f)
     }
 
-    /// Reads again what can change without the app: the charge, the connection, the times of sleep.
+    /// Where the program lies in the flash memory, how long it is, and how often the wireless module left a question
+    /// of the dongle unanswered.
+    #[cfg(test)]
+    pub fn inside(&mut self) -> Result<(u32, u32, u8)> {
+        let r = self.ask(&[cmd::LIGHT_GET, channel::FIDOO, extra::HELLO], &[], 3)?;
+        Ok(((r[12] as u32) << 12, u32::from_le_bytes([r[14], r[15], r[16], 0]), r[17]))
+    }
+
+    /// Reads again what can change without the app: the charge, the connection, the times of sleep, the layer at the
+    /// bottom.
     pub fn state(&mut self, f: &mut Fidoo) -> Result<()> {
-        let r = self.ask(&[cmd::LIGHT_GET, channel::FIDOO, extra::STATE], &[], 3)?;
+        // What the firmware does not fill in comes back as it was sent.
+        let r = self.ask(&[cmd::LIGHT_GET, channel::FIDOO, extra::STATE], &[0, 0, 0, 0, 0, 0, 0xFF], 3)?;
         (f.battery, f.charging, f.link, f.drawn, f.dark, f.sleep) = (r[3].min(100), r[4] != 0, r[5], r[6], r[7], r[8]);
+        f.mac = (r[9] < 2).then_some(r[9] == 1);
         Ok(())
     }
 
@@ -274,7 +289,8 @@ impl Via {
         Ok(out)
     }
 
-    /// Restarts the keyboard into its loader, which shows up as a drive. The firmware does it only on the cable.
+    /// Restarts the keyboard. Its loader starts first, and with Esc held down it stays and shows up as a drive. The
+    /// firmware does it only on the cable.
     pub fn open_loader(&mut self) -> Result<()> {
         self.set_extra(extra::LOADER, b"LOAD")
     }

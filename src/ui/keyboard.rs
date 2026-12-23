@@ -100,11 +100,11 @@ pub fn show(ui: &mut Ui, board: &Board, width: f32, scene: Scene, look: impl Fn(
     let ctx = ui.ctx().clone();
     let root = Id::unique("keyboard");
     if let Some(colour) = scene.strip {
-        under_light(&p, area, colour);
+        under_light(&p, area, colour, 30.0);
     }
     p.rect(area, 12, CASE, Stroke::new(1.0, LINE), StrokeKind::Inside);
     if has_lights(board) {
-        indicator(&p, area, scene.lights.unwrap_or([CAP; 3]));
+        indicator(&p, area, scene.lights.unwrap_or([CAP; 3]), 1.0);
     }
 
     let place = |i: usize| {
@@ -235,26 +235,58 @@ fn paint_knob(p: &egui::Painter, rect: Rect, l: &Look, mood: Mood) {
     p.galley(rect.center() - g.size() / 2.0 + vec2(0.0, 2.0), g, ink);
 }
 
+/// The keyboard as a small picture without letters. `colour` paints the keys, `lights` and `strip` are as in `Scene`.
+pub fn sketch(
+    p: &egui::Painter,
+    area: Rect,
+    board: &Board,
+    colour: impl Fn(usize) -> Color32,
+    lights: [Color32; 3],
+    strip: Option<&dyn Fn(f32) -> Color32>,
+) {
+    if let Some(strip) = strip {
+        under_light(p, area, strip, 12.0);
+    }
+    p.rect_filled(area, 8, CASE);
+    if has_lights(board) {
+        indicator(p, area, lights, 0.6);
+    }
+    let unit = (area.width() - sides(board)) / board.size().0;
+    for (i, k) in board.keys.iter().enumerate() {
+        let key = Rect::from_min_size(area.min + vec2(PAD + k.x * unit, PAD + k.y * unit), vec2(k.w * unit, unit));
+        let key = key.shrink(unit * 0.06);
+        if board.knob == Some((k.row, k.col)) {
+            p.circle_filled(key.center(), key.width() / 2.0, CAP);
+        } else {
+            p.rect_filled(key, unit * 0.12, colour(i));
+        }
+    }
+}
+
+pub fn sketch_height(board: &Board, width: f32) -> f32 {
+    height(board, width)
+}
+
 /// Three small lights one above the other at the right edge.
-fn indicator(p: &egui::Painter, area: Rect, lights: [Color32; 3]) {
-    let size = vec2(5.0, 24.0);
-    let step = size.y + 7.0;
+fn indicator(p: &egui::Painter, area: Rect, lights: [Color32; 3], scale: f32) {
+    let size = vec2(5.0, 24.0) * scale;
+    let step = size.y + 7.0 * scale;
     for (n, c) in lights.into_iter().enumerate() {
         let centre = pos2(area.right() - 13.0, area.center().y + (n as f32 - 1.0) * step);
         let light = Rect::from_center_size(centre, size);
         let strength = c.r().max(c.g()).max(c.b()) as f32 / 255.0;
         if c != CAP {
-            let glow = egui::Shadow { offset: [0, 0], blur: 12, spread: 2, color: c.gamma_multiply(0.55 * strength) };
+            let blur = (12.0 * scale) as u8;
+            let glow = egui::Shadow { offset: [0, 0], blur, spread: 2, color: c.gamma_multiply(0.55 * strength) };
             p.add(glow.as_shape(light, 3));
         }
         p.rect_filled(light, 2.5, CAP.lerp_to_gamma(c, (strength * 1.6).min(1.0)));
     }
 }
 
-/// The light strip shines out from below the case and fades towards the desk.
-fn under_light(p: &egui::Painter, area: Rect, colour: &dyn Fn(f32) -> Color32) {
+/// The light strip shines out from below the case and fades towards the desk, `reach` away from the case.
+fn under_light(p: &egui::Painter, area: Rect, colour: &dyn Fn(f32) -> Color32, reach: f32) {
     const PARTS: u32 = 32;
-    const REACH: f32 = 30.0;
     let (left, width) = (area.left() + 14.0, area.width() - 28.0);
     let top = area.bottom() - 10.0;
     let mut mesh = egui::Mesh::default();
@@ -268,7 +300,7 @@ fn under_light(p: &egui::Painter, area: Rect, colour: &dyn Fn(f32) -> Color32) {
         let x = left + width * t;
         mesh.colored_vertex(pos2(x, top), c);
         mesh.colored_vertex(pos2(x, top + 13.0), c);
-        mesh.colored_vertex(pos2(x, top + 10.0 + REACH), Color32::TRANSPARENT);
+        mesh.colored_vertex(pos2(x, top + 10.0 + reach), Color32::TRANSPARENT);
         if i > 0 {
             let n = i * 3;
             for k in [0, 1] {

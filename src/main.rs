@@ -12,6 +12,7 @@ mod hid;
 mod i18n;
 mod keycodes;
 mod macros;
+mod preset;
 mod stage;
 mod store;
 mod ui;
@@ -37,6 +38,7 @@ fn main() -> eframe::Result {
         page: match after("--page") {
             Some("keys") => Page::Keys,
             Some("macros") => Page::Macros,
+            Some("presets") => Page::Presets,
             Some("device") => Page::Device,
             Some("about") => Page::About,
             _ => Page::Light,

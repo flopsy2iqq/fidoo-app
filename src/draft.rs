@@ -307,31 +307,53 @@ impl Draft {
         self.pending.lamp = None;
     }
 
+    /// The content as the screen shows it, with all edits in it.
+    pub fn whole(&self) -> Snapshot {
+        let mut all = self.base.clone();
+        self.pending.keys.iter().for_each(|(p, code)| all.put(*p, *code));
+        Snapshot { light: self.light(), lamp: self.lamp(), macros: self.macros().to_vec(), ..all }
+    }
+
+    /// Keys and macros of a file in the terms of this keyboard. No macros if they do not fit into it.
+    /// `keys` are the vendor keys as the firmware of the file numbers them, and as this one does.
+    fn translated(&self, file: &Snapshot, keys: [&[Vendor]; 2]) -> (Vec<(Place, u16)>, Option<Vec<u8>>) {
+        let (from, to) = (Codec { version: file.protocol }, Codec { version: self.base.protocol });
+        let action = |code| match from.decode(code) {
+            Action::Vendor(n) => match keys[0].get(n as usize) {
+                // A key that this firmware does not have does nothing.
+                Some(v) => keys[1].iter().position(|k| k == v).map_or(Action::Nothing, |n| Action::Vendor(n as u8)),
+                // Not all of them are known, above all those of the first QK61. In the same firmware they stay as they
+                // are, but in another one the number may stand for anything, even for clearing the memory.
+                None if keys[0] == keys[1] => Action::Vendor(n),
+                None => Action::Nothing,
+            },
+            action => action,
+        };
+        let places = file.places().filter(|p| self.base.get(*p).is_some());
+        let codes = places.filter_map(|p| Some((p, to.encode(action(file.get(p)?))))).collect();
+        // The memory for macros may have another size. What matters is that nothing gets cut off.
+        let (used, room) = (file.macros.iter().rposition(|b| *b != 0).map_or(0, |n| n + 2), self.base.macros.len());
+        let macros = (used <= room).then(|| {
+            let mut macros = file.macros.clone();
+            macros.resize(room, 0);
+            macros
+        });
+        (codes, macros)
+    }
+
+    /// Whether the screen shows the same keys and macros as the file. `keys` as for `load`.
+    pub fn has(&self, file: &Snapshot, keys: [&[Vendor]; 2]) -> bool {
+        let (codes, macros) = self.translated(file, keys);
+        codes.iter().all(|(p, code)| self.code(*p) == *code) && macros.is_none_or(|m| m == self.macros())
+    }
+
     /// Brings a saved file into the draft as ordinary edits, one undo step in total.
     /// `keys` are the vendor keys as the firmware of the file numbers them, and as this one does.
     pub fn load(&mut self, file: &Snapshot, keys: [&[Vendor]; 2]) {
-        let (from, to) = (Codec { version: file.protocol }, Codec { version: self.base.protocol });
-        let translated = |code| match from.decode(code) {
-            Action::Vendor(n) => {
-                let same = |v: &Vendor| keys[1].iter().position(|k| k == v);
-                // A key that this firmware does not have does nothing.
-                keys[0].get(n as usize).and_then(same).map_or(Action::Nothing, |n| Action::Vendor(n as u8))
-            }
-            action => action,
-        };
+        let (codes, macros) = self.translated(file, keys);
         self.step();
-        for p in file.places().filter(|p| self.base.get(*p).is_some()) {
-            if let Some(code) = file.get(p) {
-                self.pending.keys.insert(p, to.encode(translated(code)));
-            }
-        }
-        // The memory for macros may have another size. What matters is that nothing gets cut off.
-        let (used, room) = (file.macros.iter().rposition(|b| *b != 0).map_or(0, |n| n + 2), self.base.macros.len());
-        if used <= room {
-            let mut macros = file.macros.clone();
-            macros.resize(room, 0);
-            self.pending.macros = Some(macros);
-        }
+        self.pending.keys.extend(codes);
+        self.pending.macros = macros.or(self.pending.macros.take());
         self.tidy();
     }
 }
@@ -433,11 +455,11 @@ mod tests {
         let mut d = Draft::new(base(), Edits::default());
         let mut file = base();
         file.protocol = 11;
-        file.layers[0][3..6].copy_from_slice(&[0x7F02, 0x7F01, 0x7F00]);
+        file.layers[0][3..7].copy_from_slice(&[0x7F02, 0x7F01, 0x7F00, 0x7F05]);
         file.macros = vec![0; 80];
         file.macros[..2].copy_from_slice(b"xy");
         d.load(&file, [&[Vendor::Usb, Vendor::Sleep1, Vendor::Battery], &[Vendor::Battery, Vendor::Usb]]);
-        assert_eq!([3, 4, 5].map(|c| d.code(cell(0, c))), [0x7E00, 0, 0x7E01], "each firmware numbers its keys anew");
+        assert_eq!([3, 4, 5, 6].map(|c| d.code(cell(0, c))), [0x7E00, 0, 0x7E01, 0], "each firmware numbers its keys anew");
         assert_eq!((d.macros().len(), &d.macros()[..3]), (64, &b"xy\0"[..]));
         d.undo();
         assert_eq!(d.waiting(), 0);
@@ -445,6 +467,7 @@ mod tests {
         file.macros[70] = b'z';
         d.load(&file, [&[], &[]]);
         assert_eq!(d.macro_edit(), None);
+        assert_eq!(d.code(cell(0, 3)), 0x7E02, "a key that nobody knows keeps its number");
     }
 
     #[test]

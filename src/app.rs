@@ -1,17 +1,20 @@
 //! The window: top bar, pages, the bar with unwritten edits.
 
-use crate::board::{Board, Vendor};
+use crate::board::{Board, VENDOR_FIDOO, Vendor};
 use crate::draft::{Draft, Edits, Light, Place, Snapshot, Spot};
 use crate::drawing::{Drawing, SLOTS};
 use crate::effects;
 use crate::engine::{Facts, Grid, Picture};
 use crate::i18n::{is_russian, plural, tr};
 use crate::keycodes::{Action, Codec, Legend, Names, layer_name, typed};
+use crate::preset::{Presets, Which};
 use crate::stage::Source;
-use crate::store::{self, Settings, Store};
+use crate::store::{self, Flashing, Settings, Store};
 use crate::ui::motion::{self, ease, enter, follow, progress, switch};
 use crate::ui::theme::{self, *};
-use crate::ui::{device::DevicePage, keyboard, keys::KeysPage, keys::usb_code, light::LightPage, macros::MacroPage, window};
+use crate::ui::{
+    device::DevicePage, keyboard, keys::KeysPage, keys::usb_code, light::LightPage, macros::MacroPage, presets::PresetPage, window,
+};
 use crate::via::{Fidoo, channel};
 use crate::worker::{self, Event, Example, Order, Trouble, Worker};
 use eframe::egui::{self, Color32, Frame, Id, Label, Margin, Panel, Rect, RichText, Stroke, StrokeKind, Ui, vec2};
@@ -41,6 +44,7 @@ pub enum Page {
     Light,
     Keys,
     Macros,
+    Presets,
     Device,
     About,
 }
@@ -53,20 +57,22 @@ pub struct Work {
     pub grid: Grid,
     /// What the user has painted. The place in the list is the place in the keyboard's memory.
     pub drawings: Vec<Option<Drawing>>,
+    pub presets: Presets,
     vendor: &'static [Vendor],
     /// Lighting at the moment the keyboard was connected.
     pub light_before: (Option<Light>, Option<Light>),
 }
 
 impl Work {
-    fn new(board: Board, base: Snapshot, edits: Edits, drawings: Vec<Option<Drawing>>) -> Self {
+    fn new(board: Board, base: Snapshot, edits: Edits, store: &Store) -> Self {
         let light_before = (base.light, base.lamp);
         Work {
             spots: effects::spots(&board),
             grid: Grid::new(&board),
             vendor: board.vendor_keys[0],
             draft: Draft::new(base, edits),
-            drawings,
+            drawings: store.drawings(board.id),
+            presets: store.presets(board.id).checked(&board),
             light_before,
             board,
         }
@@ -107,6 +113,25 @@ impl Work {
     /// Opens a copy in the draft. `newest` says which firmware of the factory it is from, if it is from one.
     pub fn load(&mut self, copy: &Snapshot, newest: bool) {
         self.draft.load(copy, [numbering(&self.board, copy, newest), self.vendor]);
+    }
+
+    /// Whether the screen shows the keys and macros of this copy. `newest` as for `load`.
+    pub fn shows(&self, copy: &Snapshot, newest: bool) -> bool {
+        self.draft.has(copy, [numbering(&self.board, copy, newest), self.vendor])
+    }
+
+    /// Finds a place for the drawing of a preset: where it is already, then a free one, `was` before all others.
+    /// If all places are taken, one goes whose drawing a preset keeps. None if there is no such place either, because
+    /// a drawing that is nowhere else must not get lost.
+    pub fn make_room(&mut self, d: &Drawing, was: u8) -> Option<u8> {
+        let all = || std::iter::once(was as usize).chain(0..self.drawings.len()).filter(|n| *n < self.drawings.len());
+        let place = |fits: &dyn Fn(Option<&Drawing>) -> bool| all().find(|n| fits(self.drawings[*n].as_ref()));
+        if let Some(n) = place(&|x| x.is_some_and(|x| x.picture == d.picture)) {
+            return Some(n as u8);
+        }
+        let n = place(&|x| x.is_none()).or_else(|| place(&|x| x.is_some_and(|x| self.presets.keeps(x))))?;
+        self.drawings[n] = Some(d.clone());
+        Some(n as u8)
     }
 
     /// Whether the keyboard itself can play this light on its keys.
@@ -178,11 +203,16 @@ impl Work {
 
 /// The vendor keys in the order in which the firmware behind this content numbers them. `newest` counts if the
 /// content does not tell which firmware of the factory it is from.
-fn numbering(board: &Board, s: &Snapshot, newest: bool) -> &'static [Vendor] {
+pub fn numbering(board: &Board, s: &Snapshot, newest: bool) -> &'static [Vendor] {
+    if s.fidoo.is_some() {
+        return VENDOR_FIDOO;
+    }
     let lists = board.vendor_keys;
-    let last = s.fidoo.is_none() && s.is_newest(board).unwrap_or(newest);
-    lists[if last { lists.len() - 1 } else { 0 }]
+    lists[if s.is_newest(board).unwrap_or(newest) { lists.len() - 1 } else { 0 }]
 }
+
+/// Keys and macros on their way into the keyboard.
+type Keymap = (Vec<(Place, u16)>, Option<Vec<u8>>);
 
 struct Toast {
     text: String,
@@ -219,6 +249,7 @@ pub struct App {
     pub light: LightPage,
     pub keys: KeysPage,
     pub macros: MacroPage,
+    pub presets: PresetPage,
     pub device: DevicePage,
     /// Undo was asked for while the draft was borrowed.
     pub undo: bool,
@@ -242,6 +273,10 @@ pub struct App {
     restoring: bool,
     bar_text: String,
     writing: bool,
+    /// The preset whose keys are being written.
+    putting: Option<String>,
+    /// The preset whose keys a sleeping keyboard gets when it wakes up, and those keys and macros.
+    due: Option<(String, Keymap)>,
     /// Light channels to store permanently once the user stops moving sliders.
     save_light: [Option<Instant>; 3],
     /// Orders for a keyboard that is asleep.
@@ -262,7 +297,7 @@ impl App {
             None => settings.keyboard.as_deref().and_then(|id| {
                 let board = Board::new(Board::by_id(id)?);
                 let base = store.last_seen(id).filter(|s| s.fits(&board))?;
-                Some(Work::new(board, base, store.edits(id), store.drawings(id)))
+                Some(Work::new(board, base, store.edits(id), &store))
             }),
         };
         App {
@@ -278,6 +313,7 @@ impl App {
             light: Default::default(),
             keys: Default::default(),
             macros: Default::default(),
+            presets: Default::default(),
             device: Default::default(),
             undo: false,
             trouble: None,
@@ -287,6 +323,8 @@ impl App {
             restoring: false,
             bar_text: String::new(),
             writing: false,
+            putting: None,
+            due: None,
             save_light: [None; 3],
             unheard: vec![],
             save_files: None,
@@ -388,14 +426,51 @@ impl App {
         if woke {
             self.send_lights(&mut work);
         }
+        // Edits that came in between want to be asked about, as always.
+        if let Some((name, keymap)) = self.due.take()
+            && woke
+            && keymap == (work.draft.key_edits(), work.draft.macro_edit())
+        {
+            self.write_preset(&work, name);
+        }
         self.work = Some(work);
     }
 
+    /// Writes the draft without a question, because the user has just chosen the preset that it is from. A keyboard
+    /// that sleeps gets it later, and without a link it stays in the draft.
+    pub fn write_preset(&mut self, work: &Work, name: String) {
+        let (keys, macros) = (work.draft.key_edits(), work.draft.macro_edit());
+        if work.draft.waiting() == 0 {
+            self.say(&on(&name), false);
+        } else if self.link.works() {
+            (self.writing, self.putting) = (true, Some(name));
+            self.order(Order::Write { keys, macros, switches: true });
+        } else if self.asleep(work) {
+            self.say(tr("Нажмите любую клавишу на клавиатуре, и пресет включится", "Press any key on the keyboard to put the preset on"), false);
+            self.due = Some((name, (keys, macros)));
+        } else {
+            self.say(tr("Пресет открыт в черновике и ждёт кабеля", "The preset is open in the draft and waits for the cable"), false);
+        }
+    }
+
+    pub fn is_writing(&self) -> bool {
+        self.writing
+    }
+
+    /// The preset whose keys are on their way into the keyboard.
+    pub fn putting(&self) -> Option<&str> {
+        self.putting.as_deref()
+    }
+
+    /// What the ticker and the Morse code say.
+    pub fn text(&self) -> &str {
+        self.settings.text.as_deref().unwrap_or(tr("ПРИВЕТ, FIDOO ♥", "HELLO, FIDOO ♥"))
+    }
+
     /// What the light modes may show about the keyboard.
-    pub fn facts(&self, work: &Work) -> Facts {
-        let own = tr("ПРИВЕТ, FIDOO ♥", "HELLO, FIDOO ♥");
+    pub fn facts(&self, work: &Work, text: &str) -> Facts {
         let fidoo = work.draft.base().fidoo;
-        let mut facts = Facts::new(fidoo.map_or(70, |f| f.battery), self.settings.text.as_deref().unwrap_or(own));
+        let mut facts = Facts::new(fidoo.map_or(70, |f| f.battery), text);
         if let Some(f) = fidoo {
             (facts.charging, facts.link) = (f.charging as u8, f.link);
         }
@@ -442,14 +517,22 @@ impl App {
                         self.keep_settings();
                     }
                     self.connected(*s);
-                    self.say(tr("Записано. Прежняя раскладка сохранена в копиях", "Written. The previous keymap is in the copies"), false);
+                    match self.putting.take() {
+                        Some(name) => self.say(&on(&name), false),
+                        None => self.say(tr("Записано. Прежняя раскладка сохранена в копиях", "Written. The previous keymap is in the copies"), false),
+                    }
                 }
                 Event::BackedUp(path) => match self.device.waits.take() {
-                    Some(kind) => self.copied(kind, path),
+                    Some(kind) => {
+                        if let Some(work) = self.work.take() {
+                            self.copied(&work, kind, path);
+                            self.work = Some(work);
+                        }
+                    }
                     None => self.say(tr("Копия сохранена", "Copy saved"), false),
                 },
                 Event::Trouble(t) => {
-                    self.writing = false;
+                    (self.writing, self.putting) = (false, None);
                     self.device.waits = None;
                     match &t {
                         Trouble::NoAccess(_) | Trouble::TooOld(_) => {
@@ -501,9 +584,9 @@ impl App {
             Some(w) => w.draft.rebase(s),
             None => {
                 let edits = if self.demo.is_some() { Edits::default() } else { self.store.edits(board.id) };
-                let drawings = self.store.drawings(board.id);
-                self.work = Some(Work::new(board, s, edits, drawings));
-                self.light = LightPage::default();
+                self.keys.follow(s.fidoo.and_then(|f| f.mac));
+                self.work = Some(Work::new(board, s, edits, &self.store));
+                (self.light, self.presets) = (LightPage::default(), PresetPage::default());
                 self.unheard.clear();
             }
         }
@@ -516,20 +599,39 @@ impl App {
     /// The keyboard may have come back with another firmware. If its keymap is another one too, the copy from before
     /// goes into the draft, and the app asks whether to write it.
     fn after_flashing(&mut self) {
-        let (Some(f), Some(work)) = (self.settings.flashing.clone(), &mut self.work) else { return };
-        let mut text = None;
+        let Some(f) = self.settings.flashing.clone() else { return };
+        let Some(mut work) = self.work.take() else { return };
+        let over = self.bring_back(f, &mut work);
+        self.work = Some(work);
+        if over {
+            self.settings.flashing = None;
+            self.keep_settings();
+            self.device = DevicePage::default();
+        }
+    }
+
+    /// Returns false as long as nothing has happened to the keyboard.
+    fn bring_back(&mut self, f: Flashing, work: &mut Work) -> bool {
         if let (true, Ok(mut copy)) = (store::is_fresh(&f.since), store::read::<Snapshot>(&f.copy)) {
             let now = work.draft.base();
             let other = matches!((copy.version, now.version), (Some(a), Some(b)) if a != b);
-            let flashed = other || copy.fidoo.is_some() != now.fidoo.is_some();
+            let flashed = other || copy.fidoo.map(|f| f.build) != now.fidoo.map(|f| f.build);
             let same = (&copy.layers, &copy.knobs, &copy.macros) == (&now.layers, &now.knobs, &now.macros);
             if !copy.fits(&work.board) || same && !flashed {
                 // Another keyboard, or nothing has happened to this one yet.
-                return;
+                return false;
             }
-            // The only firmware that the factory has published is one of 2024.
-            self.settings.new_firmware &= !f.factory;
+            if now.fidoo.is_none() {
+                // Behind the dongle nobody will tell which of the factory's it is.
+                self.settings.new_firmware = now.is_newest(&work.board).unwrap_or(self.settings.new_firmware);
+            }
             work.vendor = numbering(&work.board, now, self.settings.new_firmware);
+            if let Some(mut all) = f.all.and_then(|a| a.checked(&work.board)) {
+                // A light that this firmware does not have would play only on the screen.
+                all.all.light = all.all.light.filter(|l| work.plays(Source::of(l.effect)));
+                all.all.lamp = all.all.lamp.filter(|l| work.plays_lamp(Source::of(l.effect)));
+                self.wear(work, &all);
+            }
             for (p, code) in work.draft.key_edits() {
                 copy.put(p, code);
             }
@@ -538,15 +640,10 @@ impl App {
             if work.draft.waiting() > 0 {
                 (self.asking, self.restoring, self.asked) = (true, true, work.draft.key_edits());
             } else {
-                text = Some(tr("Новая прошивка работает, раскладка на месте", "The new firmware works, the keymap is in place"));
+                self.say(tr("Новая прошивка работает, раскладка на месте", "The new firmware works, the keymap is in place"), false);
             }
         }
-        self.settings.flashing = None;
-        self.keep_settings();
-        self.device = DevicePage::default();
-        if let Some(text) = text {
-            self.say(text, false);
-        }
+        true
     }
 
     /// Writes settings, drawings and the draft to the disk.
@@ -618,6 +715,9 @@ impl App {
             if *frames == 6 && let Some(mut w) = self.work.take() {
                 let (effect, lamp, paint) = (shot.effect, shot.lamp, shot.paint);
                 self.show_off(&mut w, effect, lamp, paint);
+                if self.page == Page::Presets {
+                    self.example_presets(&mut w);
+                }
                 self.work = Some(w);
             }
             let Some((shot, frames)) = &mut self.shot else { return };
@@ -636,21 +736,23 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         window::handle(ui, ui.max_rect().expand2(vec2(24.0, 0.0)));
+        let narrow = ui.available_width() < 1120.0;
         ui.horizontal_centered(|ui| {
             sign(ui, 28.0, self.pressed(ui.ctx()));
             ui.add_space(2.0);
             ui.label(RichText::new("Fidoo App").font(strong(16.0)));
-            ui.add_space(30.0);
-            ui.spacing_mut().item_spacing.x = 26.0;
+            ui.add_space(if narrow { 20.0 } else { 30.0 });
+            ui.spacing_mut().item_spacing.x = if narrow { 18.0 } else { 26.0 };
             let pages = [
                 (Page::Light, tr("Подсветка", "Lighting")),
                 (Page::Keys, tr("Клавиши", "Keys")),
                 (Page::Macros, tr("Макросы", "Macros")),
+                (Page::Presets, tr("Пресеты", "Presets")),
                 (Page::Device, tr("Клавиатура", "Keyboard")),
                 (Page::About, tr("О программе", "About")),
             ];
             // Without a keyboard there is only the start screen and the last page.
-            let skip = if self.work.is_some() { 0 } else { 4 };
+            let skip = if self.work.is_some() { 0 } else { pages.len() - 1 };
             let row = Tabs::new(ui, "pages", 14.5);
             for (page, name) in pages.into_iter().skip(skip) {
                 if row.tab(ui, name, self.page == page).clicked() {
@@ -662,7 +764,7 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 window::buttons(ui);
                 ui.add_space(16.0);
-                self.status(ui);
+                self.status(ui, narrow);
             });
         });
     }
@@ -673,13 +775,21 @@ impl App {
         switch(ctx, Id::unique("sign"), down, if down { 0.05 } else { 0.18 })
     }
 
-    fn status(&mut self, ui: &mut Ui) {
+    fn status(&mut self, ui: &mut Ui, narrow: bool) {
         ui.spacing_mut().item_spacing.x = 10.0;
         let name = self.work.as_ref().map_or("", |w| w.board.name);
+        let name = if narrow { name.trim_start_matches("CIDOO ") } else { name };
         let fidoo = self.work.as_ref().and_then(|w| w.draft.base().fidoo);
         if let (true, Some(f)) = (self.link.works(), fidoo) {
             battery(ui, f.battery, f.charging);
             ui.add_space(6.0);
+        }
+        if self.demo.is_some() && self.shot.is_none() {
+            // Everybody knows what is connected here, and the way out needs the room.
+            if link(ui, tr("Выйти из примера", "Leave the example")).clicked() {
+                self.switch(ui.ctx(), None);
+            }
+            return;
         }
         let text = match self.link {
             Link::Cable | Link::Radio => name,
@@ -694,12 +804,6 @@ impl App {
         let ring = switch(ui.ctx(), Id::unique("lamp-ring"), self.link == Link::Dongle, 0.4);
         ui.painter().rect_filled(rect, 2, LINE.lerp_to_gamma(TEXT, lit).gamma_multiply(1.0 - ring));
         ui.painter().rect_stroke(rect, 2, Stroke::new(1.5, TEXT.gamma_multiply(ring)), StrokeKind::Inside);
-        if self.demo.is_some() && self.shot.is_none() {
-            ui.add_space(10.0);
-            if link(ui, tr("Выйти из примера", "Leave the example")).clicked() {
-                self.switch(ui.ctx(), None);
-            }
-        }
     }
 
     /// Starts over with the real keyboard or with an example.
@@ -909,7 +1013,7 @@ impl App {
         }
         if yes {
             self.writing = true;
-            self.order(Order::Write { keys, macros: work.draft.macro_edit() });
+            self.order(Order::Write { keys, macros: work.draft.macro_edit(), switches: false });
         }
         if yes || no || answer.should_close() || !self.link.works() {
             self.asking = false;
@@ -924,6 +1028,7 @@ impl App {
         let side = vec2(18.0 * self.turns.1, 0.0);
         match self.page {
             Page::Macros => enter(ui, part, side, |ui| self.macro_page(ui, work)),
+            Page::Presets => enter(ui, part, side, |ui| self.preset_page(ui, work)),
             Page::Device => enter(ui, part, side, |ui| self.device_page(ui, work)),
             Page::About => enter(ui, part, side, |ui| self.about_page(ui)),
             Page::Light | Page::Keys => {
@@ -1024,6 +1129,11 @@ impl App {
         self.work.as_ref()
     }
 
+    #[cfg(test)]
+    pub fn work_mut(&mut self) -> &mut Work {
+        self.work.as_mut().unwrap()
+    }
+
     pub fn go(&mut self, page: Page) {
         if page != self.page {
             self.turns = (self.turns.0 + 1.0, if page as u8 > self.page as u8 { 1.0 } else { -1.0 });
@@ -1094,8 +1204,28 @@ impl App {
         if std::mem::take(&mut self.undo) || shortcut {
             work.draft.undo();
         }
+        let catching = match self.page {
+            Page::Keys => self.keys.is_listening(),
+            Page::Macros => self.macros.is_listening(),
+            _ => false,
+        };
+        if !typing && !catching && let Some(n) = digit(ctx) {
+            self.put_on(&mut work, Which::Mine(n));
+        }
         self.work = Some(work);
     }
+}
+
+/// Ctrl and a digit, counted from zero.
+fn digit(ctx: &egui::Context) -> Option<usize> {
+    use egui::Key::*;
+    let keys = [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
+    ctx.input_mut(|i| keys.into_iter().position(|k| i.consume_key(egui::Modifiers::COMMAND, k)))
+}
+
+/// What the app says when a preset is on.
+fn on(name: &str) -> String {
+    if is_russian() { format!("Включён пресет «{name}»") } else { format!("“{name}” is on") }
 }
 
 fn start(ctx: &egui::Context, demo: Option<Example>, store: &Store) -> Worker {
@@ -1163,7 +1293,9 @@ mod tests {
         pictures[3] = vec![1, 2, 3];
         let mut drawings = vec![None; SLOTS];
         drawings[2] = Some(Drawing { name: "Mine".into(), picture: picture(Start::Sunset), keys });
-        let mut work = Work::new(Board::new(Model::Qk61V2), base(pictures.clone()), Edits::default(), drawings.clone());
+        let store = store::temporary("work");
+        store.save_drawings("qk61-v2", &drawings).unwrap();
+        let mut work = Work::new(Board::new(Model::Qk61V2), base(pictures.clone()), Edits::default(), &store);
 
         let mut emptied = work.draft.base().clone();
         assert!(!work.adopt(Some(&emptied)), "place 1 was full before, so it has been cleared here");

@@ -25,7 +25,8 @@ static void failed(const char *what, const char *file, int line) {
 /* ------------------------------------------------------------------------------------------ the flash memory */
 
 #define FLASH_SIZE 0x20000
-#define STORE_FIRST 0x1AA00
+#define PROGRAM 0x8000 /* behind the loader */
+#define STORE_FIRST 0x1B000
 #define STORE_LAST 0x1BE00
 #define TORN 77 /* how a process ends when the power fails */
 
@@ -35,6 +36,8 @@ static struct {
     unsigned fails_at; /* the power fails in this work, 0 for never */
     unsigned erased[FLASH_SIZE / 0x200];
     uint32_t image;
+    /* What the drawings should be, see storm(). */
+    uint8_t versions[8], coming, slot;
 } *flash;
 static bool unlocked;
 
@@ -85,7 +88,7 @@ uint32_t        timer_read32(void) { return now; }
 uint32_t        timer_elapsed32(uint32_t since) { return ++now - since; }
 
 __typeof__(dma)    dma;
-__typeof__(syscfg) syscfg = {2 << 8}; /* the program lies at 0x2000 */
+__typeof__(syscfg) syscfg = {PROGRAM >> 12 << 8};
 
 Keyboard_Info_t   Keyboard_Info;
 Keyboard_Status_t Keyboard_Status;
@@ -102,6 +105,9 @@ void        User_Sleep(void) { powered = false; }
 void        User_Wakeup(void) { powered = true; }
 static int  factory_saves, factory_pictures;
 void        Save_Flash_Set(void) { factory_saves++; }
+static bool mac_layer;
+void        layer_on(uint8_t layer) { mac_layer = layer == 1; }
+void        layer_off(uint8_t layer) { mac_layer = mac_layer && layer != 1; }
 void        Logo_Init(void) {}
 
 static struct {
@@ -152,6 +158,9 @@ void            eeconfig_update_default_layer(uint32_t layers) { expect(layers =
 void            eeconfig_update_keymap(const keymap_config_t *keymap) { expect(keymap->nkro); }
 void            eeconfig_update_rgb_matrix_default(void) {}
 void            eeconfig_force_flush_rgb_matrix(void) {}
+static uint16_t keymap[DYNAMIC_KEYMAP_LAYER_COUNT][MATRIX_ROWS][MATRIX_COLS];
+uint16_t        nvm_dynamic_keymap_read_keycode(uint8_t layer, uint8_t row, uint8_t column) { return keymap[layer][row][column]; }
+void            nvm_dynamic_keymap_update_keycode(uint8_t layer, uint8_t row, uint8_t column, uint16_t keycode) { keymap[layer][row][column] = keycode; }
 
 #include "../qk61/fidoo.c"
 
@@ -366,16 +375,22 @@ static bool plug_in(run *body, int n) {
 static void new_keyboard(void) {
     memset(flash, 0, sizeof *flash);
     memset(flash->bytes, 0xFF, sizeof flash->bytes);
-    flash->image = 79500;
+    flash->image = 77000;
 }
 
 static void first_start(int n) {
     const uint8_t *r = ASK(GET, HELLO);
     DONE(r);
     expect(r[3] == 1 && r[4] == 1 && r[5] == 56 && r[6] == 22 && r[7] == 8 && r[8] == 8);
-    expect(r[12] == 2 && r[13] == 1 && (r[14] | r[15] << 8 | r[16] << 16) == 79500 && r[17] == 0);
+    expect(r[12] == PROGRAM >> 12 && r[13] == 1 && (r[14] | r[15] << 8 | r[16] << 16) == 77000 && r[17] == 0);
     r = ASK(GET, STATE);
-    expect(r[3] == 77 && r[4] == 1 && r[5] == 0 && r[6] == 0 && r[7] == 3 && r[8] == 10);
+    expect(r[3] == 77 && r[4] == 1 && r[5] == 0 && r[6] == 0 && r[7] == 3 && r[8] == 10 && r[9] == 0);
+    Keyboard_Info.Win_Lock = 1;
+    DONE(ASK(SET, LAYER, 1));
+    expect(mac_layer && !Keyboard_Info.Win_Lock && factory_saves == 1 && ASK(GET, STATE)[9] == 1);
+    expect(*ASK(SET, LAYER, 2) == id_unhandled && mac_layer);
+    DONE(ASK(SET, LAYER, 0));
+    expect(!mac_layer && factory_saves == 2 && ASK(GET, STATE)[9] == 0);
     r = ASK(GET, TEXT, 0, 27);
     expect(r[4] == 5 && r[5] == 6 && r[9] == 15);
     expect(ASK(8, 3, 2)[3] == FIRST_MODE + LIGHT_aurora);
@@ -490,12 +505,48 @@ static void repaint(int n) {
 static void after_a_torn_drawing(int n) {
     for (uint8_t slot = 0; slot < SLOTS; slot++) {
         const uint8_t version = look_at(slot);
-        if (slot == 4) expect(version == 0 || version == 5 || version == 60);
+        if (slot == 4) expect(version == 5 || version == 60);
         else expect(version == slot + 1);
     }
     flash->fails_at = 0;
     repaint(n);
     expect(look_at(4) == 60);
+}
+
+/* Two drawings share a page: one goes while the other is being painted. */
+static void two_on_a_page(int n) {
+    paint(6, 70);
+    DONE(ASK(SET, PICTURE, 7, 0, 0, 0));
+    expect(look_at(6) == 70 && !look_at(7));
+    ASK(9, CHANNEL);
+    live(20);
+}
+static void only_one_left(int n) {
+    for (uint8_t slot = 0; slot < SLOTS; slot++) expect(look_at(slot) == (slot == 6 ? 70 : slot == 7 ? 0 : slot + 1));
+    DONE(ASK(SET, PICTURE, 6, 0, 0, 0));
+}
+static void none_left(int n) {
+    for (uint8_t slot = 0; slot < SLOTS; slot++) expect(look_at(slot) == (slot < 6 ? slot + 1 : 0));
+}
+
+/* Drawings come and go while the power fails again and again, in the tidying of the next start too. A drawing is
+ * always the last one or, if its saving was cut off, the one before. */
+static void storm(int n) {
+    for (uint8_t slot = 0; slot < SLOTS; slot++) {
+        const uint8_t version = look_at(slot);
+        if (slot == flash->slot && version == flash->coming) flash->versions[slot] = version;
+        expect(version == flash->versions[slot]);
+    }
+    for (int turn = 0; turn < 3; turn++) {
+        flash->slot   = rand() % SLOTS;
+        flash->coming = rand() % 4 ? 1 + rand() % 190 : 0;
+        if (flash->coming) paint(flash->slot, flash->coming);
+        else DONE(ASK(SET, PICTURE, flash->slot, 0, 0, 0));
+        ASK(9, CHANNEL);
+        live(20);
+        flash->versions[flash->slot] = flash->coming;
+        flash->slot                  = NOTHING;
+    }
 }
 
 /* The painted keys show their colours, the others the mode below. */
@@ -680,9 +731,21 @@ static void from_the_factory(int n) {
     magic = 0xFEE6;
     adopt_keymap();
     expect(!adopted);
+    for (uint16_t i = 0; i < 40; i++) keymap[3][i / 16][i % 16] = USER_DEFINE_KEY + i;
+    keymap[0][0][0] = 0x29, keymap[1][5][15] = 0x5222;
     mark[0] = 0x24, mark[1] = 0x11, mark[2] = 0x07;
     adopt_keymap();
-    expect(adopted);
+    expect(adopted && keymap[3][0][8] == USER_DEFINE_KEY + 8 && keymap[3][1][6] == USER_DEFINE_KEY + 22);
+    /* 0.0.6 has another order: the two for sleep, the light, the debounce time, then the indicator. */
+    adopted = false;
+    mark[0] = 0x25, mark[1] = 0x08, mark[2] = 0x02;
+    adopt_keymap();
+    expect(adopted && keymap[0][0][0] == 0x29 && keymap[1][5][15] == 0x5222 && !keymap[2][0][0]);
+    const uint16_t *own = &keymap[3][0][0];
+    for (uint16_t i = 0; i < 8; i++) expect(own[i] == USER_DEFINE_KEY + i);
+    expect(!own[8] && !own[9] && own[10] == RGB_RTOG && own[11] == QMK_DEBOUNCE);
+    expect(own[12] == LOGO_TOG && own[13] == LOGO_MOD && own[14] == LOGO_RMOD && own[21] == LOGO_SPI && own[22] == LOGO_SPD);
+    for (uint16_t i = 23; i < 40; i++) expect(own[i] == USER_DEFINE_KEY + i);
 }
 
 /* Somebody else's data, or an image that is too large: nothing is ever written, all the rest works. */
@@ -774,14 +837,29 @@ int main(void) {
     plug_in(paint_all, 0);
     plug_in(delete_two, 0);
     plug_in(two_less, 0);
-    for (int n = 0; n < 40; n++) {
+    new_keyboard();
+    plug_in(paint_all, 0);
+    plug_in(two_on_a_page, 0);
+    plug_in(only_one_left, 0);
+    plug_in(none_left, 0);
+    /* Eight pieces are written and a page is erased. */
+    for (int n = 0; n < 45; n++) {
         new_keyboard();
         plug_in(paint_all, 0);
-        flash->fails_at = flash->works + 1 + n % 5;
+        flash->fails_at = flash->works + 1 + n % 9;
         expect(!plug_in(repaint, n));
         plug_in(after_a_torn_drawing, n);
     }
-    puts("drawings: 40 power cuts");
+    new_keyboard();
+    flash->slot = NOTHING;
+    int cuts = 0;
+    for (int n = 0; n < 600; n++) {
+        srand(n);
+        flash->fails_at = n % 5 ? flash->works + 1 + rand() % 26 : 0;
+        cuts += !plug_in(storm, n);
+    }
+    for (int page = 0; page < 5; page++) expect(flash->erased[STORE_FIRST / 0x200 + page] > 50);
+    printf("drawings: %d power cuts\n", 45 + cuts);
 
     new_keyboard();
     plug_in(drawing_on_show, 0);
@@ -796,14 +874,27 @@ int main(void) {
     plug_in(from_the_factory, 0);
 
     new_keyboard();
-    flash->image = STORE_FIRST - 0x2000 + 1;
+    flash->image = STORE_FIRST - PROGRAM + 1;
     plug_in(nothing_kept, 0);
-    for (uint32_t page = STORE_FIRST; page < STORE_LAST; page += 0x200) {
+    puts("no room: nothing is written");
+
+    /* The loader leaves things behind the program: on the first start, and when a newer version comes in. */
+    for (int n = 0; n < 40; n++) {
         new_keyboard();
-        flash->bytes[page + 0x1F0] = 0;
-        plug_in(nothing_kept, 0);
+        srand(n);
+        if (n % 2) {
+            plug_in(paint_all, 0);
+            plug_in(just_set, 3);
+        }
+        const uint32_t end = STORE_FIRST + (n % 2 ? 0x600 : 1 + rand() % (STORE_LAST - STORE_FIRST));
+        for (uint32_t at = STORE_FIRST; at < end; at++) flash->bytes[at] = n % 4 < 2 ? rand() : 0;
+        if (n % 2) plug_in(just_look, 3);
+        plug_in(paint_all, 0);
+        plug_in(just_set, 7);
+        plug_in(after_a_torn_drawing, n);
+        plug_in(just_look, 7);
     }
-    puts("somebody else's memory stays as it is");
+    puts("what the loader leaves behind makes room");
 
     new_keyboard();
     for (int n = 0; n < 12; n++) {

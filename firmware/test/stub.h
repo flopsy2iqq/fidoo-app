@@ -51,12 +51,18 @@ enum {
     QK_RGB_MATRIX_OFF,
     QK_UNDERGLOW_TOGGLE,
     QK_CLEAR_EEPROM,
-    RGB_RTOG,
-    LOGO_TOG,
+};
+/* The factory's own keys, in the order of 0.0.2. */
+#define KC_NO 0
+#define USER_DEFINE_KEY 0x7E00
+enum {
+    RGB_RTOG = USER_DEFINE_KEY + 8,
+    LOGO_TOG = USER_DEFINE_KEY + 10,
     LOGO_MOD,
     LOGO_RMOD,
-    LOGO_SPI,
+    LOGO_SPI = USER_DEFINE_KEY + 19,
     LOGO_SPD,
+    QMK_DEBOUNCE,
 };
 enum { id_custom_set_value = 7, id_custom_get_value, id_custom_save, id_unhandled = 0xFF };
 enum { id_qmk_rgblight_channel = 2, id_qmk_rgb_matrix_channel };
@@ -89,6 +95,9 @@ void     raw_hid_receive(uint8_t *data, uint8_t length);
 void     reset_keyboard(void);
 
 /* The settings of QMK */
+#define DYNAMIC_KEYMAP_LAYER_COUNT 4
+uint16_t nvm_dynamic_keymap_read_keycode(uint8_t layer, uint8_t row, uint8_t column);
+void     nvm_dynamic_keymap_update_keycode(uint8_t layer, uint8_t row, uint8_t column, uint16_t keycode);
 #define EECONFIG_MAGIC ((uint16_t *)0)
 uint16_t eeprom_read_word(const uint16_t *address);
 void     nvm_via_read_magic(uint8_t *a, uint8_t *b, uint8_t *c);
@@ -129,6 +138,9 @@ extern uint8_t           g_es_spi_tx_buf[64], g_es_spi_rx_buf[64];
 uint8_t app_2g4_buffer_empty(void);
 uint8_t Spi_Ack_Send_Commad(uint8_t command);
 void    es_spi_send_recv_by_dma(uint32_t size, uint8_t *to, uint8_t *from);
+#define INIT_WIN_NLOCK 0
+void    layer_on(uint8_t layer);
+void    layer_off(uint8_t layer);
 void    Save_Flash_Set(void);
 void    Logo_Init(void);
 void    Logo_Mode_Show(void);

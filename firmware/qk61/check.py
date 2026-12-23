@@ -10,8 +10,8 @@ import struct
 import subprocess
 import sys
 
-# The loader starts images of up to 82,800 bytes. A greater one does no harm, but the keyboard stays in the loader.
-GREATEST = 82_000
+# The program begins behind the loader, at 0x8000 of the flash memory, and the drawings at 0x1B000, see fidoo.c.
+GREATEST = 0x1B000 - 0x8000
 RAM = 0x20000000, 0x20004000
 FREE_RAM = 1024
 
@@ -56,7 +56,7 @@ def main() -> None:
     free = int(heap.group(1), 16) if heap else 0
     expect(free >= FREE_RAM, f"{free} bytes of RAM are free, at least {FREE_RAM}")
 
-    for name in ("malloc", "printf_", "__aeabi_dadd", "__aeabi_dmul", "__aeabi_ddiv", "__aeabi_fdiv", "rand"):
+    for name in ("malloc", "printf_", "__aeabi_dadd", "__aeabi_dmul", "__aeabi_ddiv", "__aeabi_fdiv", "__aeabi_uldivmod", "rand"):
         expect(name not in symbols, f"no {name}")
 
     print("\nThe largest parts:")

@@ -6,6 +6,7 @@ pub mod keys;
 pub mod light;
 pub mod macros;
 pub mod motion;
+pub mod presets;
 #[cfg(test)]
 mod tests;
 pub mod theme;

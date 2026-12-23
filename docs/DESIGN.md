@@ -3,12 +3,13 @@
 ## Rules that must not be broken
 
 1. Connecting a keyboard only reads it. The first keymap ever read is saved as a backup.
-2. Every keymap or macro write starts with a backup file that is read back and compared. No backup, no write.
+2. Every keymap or macro write starts with a backup file that is read back and compared. No backup, no write. Only a switch between presets makes do with an older copy, if that holds just the same keymap.
 3. Only changed keys are written, then the whole keymap is read again and compared.
-4. VIA's commands for keymap reset (`06`), EEPROM reset (`0A`), bootloader (`0B`) and macro reset (`10`) are not implemented at all. The Fidoo firmware has a command of its own that opens the loader. It takes the word LOAD and the cable, and the app sends it only from the steps that come after a fresh copy.
+4. VIA's commands for keymap reset (`06`), EEPROM reset (`0A`), bootloader (`0B`) and macro reset (`10`) are not implemented at all. The Fidoo firmware has a command of its own that restarts the keyboard, so that the loader can open. It takes the word LOAD and the cable, and the app sends it only from the steps that come after a fresh copy.
 5. Keycodes that erase the keyboard's memory are shown if a keymap has them, but never offered.
 6. The app does not flash firmware. It hands over a file with the right checksum and explains the steps, and only after it has saved a copy of the keymap.
-7. A keyboard that comes back with another keymap after flashing gets the copy offered. It goes into the draft, and nothing is written before the answer.
+7. A keyboard that comes back with another keymap after flashing gets the copy offered. It goes into the draft, and nothing is written before the answer. Lights, sleep times and the mode for Windows or the Mac come back at once.
+8. Putting a preset on is an answer already, so its keys are written without another question. What no preset holds is kept first, as the card "As it was".
 
 ## Parts
 
@@ -21,7 +22,8 @@
 | `demo.rs` | A keyboard made of memory, for the example mode and the tests |
 | `worker.rs` | The only thread that talks to the keyboard |
 | `draft.rs` | What the keyboard has and what the user wants, kept apart |
-| `store.rs` | Backups, drafts, settings |
+| `store.rs` | Backups, drafts, presets, settings |
+| `preset.rs`, `ui/presets.rs` | Everything about a keyboard under one name |
 | `macros.rs` | Macro steps and their byte format |
 | `effects.rs` | On-screen version of the light effects |
 | `firmware.rs` | Download and check of the factory's firmware and of Fidoo's |

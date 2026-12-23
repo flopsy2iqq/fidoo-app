@@ -1,8 +1,8 @@
 //! Clicks through the real window code with the keyboard made of memory.
 
-use crate::app::{App, Page};
+use crate::app::{App, Link, Page};
 use crate::board::{Board, Model};
-use crate::draft::{Place, Spot};
+use crate::draft::{Light, Place, Spot};
 use crate::keycodes::{ALT, Action, CTRL, Codec, RIGHT, SHIFT};
 use crate::stage::Source;
 use crate::store::{Flashing, Store, now, temporary};
@@ -314,7 +314,7 @@ fn after_flashing(example: Example, name: &str, was: Example, caps: Option<u16>)
     }
     let path = store.backup(&copy).unwrap();
     let mut settings = store.settings();
-    settings.flashing = Some(Flashing { copy: path, since: now(), new_firmware: false, factory: !example.fidoo });
+    settings.flashing = Some(Flashing { copy: path, since: now(), new_firmware: false, all: None });
     store.save_settings(&settings).unwrap();
     (open_in(example, &store), store)
 }
@@ -358,8 +358,12 @@ fn the_steps_for_flashing_come_after_a_fresh_copy() {
     wait(&mut w, |a| a.settings.flashing.is_some());
     assert!(w.query_by_label("Показать файл").is_some());
     assert_eq!(store.backups("qk61-v2").len(), copies + 1);
-    let flashing = store.settings().flashing.unwrap();
-    assert!(flashing.factory && flashing.copy.is_file());
+    assert!(store.settings().flashing.unwrap().copy.is_file());
+    // Another version starts from the beginning.
+    click(&mut w, "0.0.2");
+    settle(&mut w);
+    assert!(w.query_by_label("Показать файл").is_none());
+    assert!(w.query_by_label("Скачать заводскую прошивку").is_some());
 }
 
 #[test]
@@ -368,7 +372,7 @@ fn every_page_of_every_keyboard_draws() {
     for (model, fidoo) in all {
         let name = &format!("ui-{model:?}-{fidoo}");
         let (mut w, _store) = open_with(Example { model, fidoo }, name);
-        for page in [Page::Light, Page::Keys, Page::Macros, Page::Device, Page::About] {
+        for page in [Page::Light, Page::Keys, Page::Macros, Page::Presets, Page::Device, Page::About] {
             w.state_mut().as_mut().unwrap().go(page);
             settle(&mut w);
         }
@@ -384,4 +388,247 @@ fn every_page_of_every_keyboard_draws() {
             settle(&mut w);
         }
     }
+}
+
+/// Everything about the keyboard that a preset is for.
+fn state(w: &Window) -> (Vec<Vec<u16>>, Vec<u8>, Option<Light>, Option<Light>) {
+    let base = app(w).work().unwrap().draft.base();
+    (base.layers.clone(), base.macros.clone(), base.light, base.lamp)
+}
+
+/// Puts a preset on by its card and waits until the keyboard has it.
+fn put_on(w: &mut Window, name: &str) {
+    click(w, name);
+    wait(w, |a| !a.is_writing() && a.work().unwrap().draft.waiting() == 0);
+}
+
+/// Saves the present state under a name, starting on any page.
+fn save_preset(w: &mut Window, name: &str) {
+    w.state_mut().as_mut().unwrap().go(Page::Presets);
+    settle(w);
+    click(w, "Сохранить как пресет");
+    w.event(Event::Text(name.into()));
+    w.step();
+    w.key_press(eframe::egui::Key::Enter);
+    settle(w);
+}
+
+#[test]
+fn a_preset_brings_back_keys_and_lights_and_nothing_gets_lost_on_the_way() {
+    let (mut w, store) = open_with(FIDOO, "ui-presets");
+    let first = state(&w);
+    save_preset(&mut w, "Работа");
+    assert_eq!(app(&w).work().unwrap().presets.list[0].name, "Работа");
+
+    // Another light, another key.
+    w.state_mut().as_mut().unwrap().go(Page::Light);
+    settle(&mut w);
+    click(&mut w, "Игры");
+    click(&mut w, "Змейка");
+    click(&mut w, "Клавиши");
+    click(&mut w, "Caps");
+    click(&mut w, "Esc, отмена");
+    click(&mut w, "Записать в клавиатуру");
+    click(&mut w, "Записать");
+    wait(&mut w, |a| a.work().unwrap().draft.waiting() == 0);
+    let second = state(&w);
+    assert_ne!((&first.0, first.2), (&second.0, second.2));
+
+    w.state_mut().as_mut().unwrap().go(Page::Presets);
+    settle(&mut w);
+    assert!(w.query_by_label("Обновить").is_some(), "the preset is another one than the keyboard now");
+    let copies = store.backups("qk61-v2").len();
+    put_on(&mut w, "Работа");
+    assert!(state(&w) == first, "everything is as it was saved");
+    assert_eq!(store.backups("qk61-v2").len(), copies + 1, "the keymap in between has got a copy");
+    put_on(&mut w, "Как было");
+    assert!(state(&w) == second, "what no preset had is not lost");
+    for name in ["Работа", "Как было", "Работа"] {
+        put_on(&mut w, name);
+    }
+    assert!(state(&w) == first);
+    assert_eq!(store.backups("qk61-v2").len(), copies + 1, "one copy of each keymap is enough");
+
+    // They are there the next time as well.
+    w.state_mut().as_mut().unwrap().finish();
+    let w = open_in(FIDOO, &store);
+    let presets = &app(&w).work().unwrap().presets;
+    assert_eq!((presets.list.len(), presets.last, presets.before.is_some()), (1, Some(0), true));
+}
+
+#[test]
+fn the_keyboard_with_the_factory_firmware_has_presets_too() {
+    for model in [Model::Qk61V1, Model::Qk75] {
+        let (mut w, _store) = open(model, &format!("ui-presets-{model:?}"));
+        let first = state(&w);
+        save_preset(&mut w, "Один");
+        w.state_mut().as_mut().unwrap().go(Page::Light);
+        settle(&mut w);
+        click(&mut w, "Спокойные");
+        click(&mut w, "Чистый цвет");
+        assert_ne!(state(&w).2, first.2);
+        // A light alone needs no write, and the shortcut works on every page.
+        w.key_press_modifiers(Modifiers::COMMAND, eframe::egui::Key::Num1);
+        settle(&mut w);
+        assert!(!app(&w).is_writing());
+        assert_eq!(state(&w), first);
+        w.key_press_modifiers(Modifiers::COMMAND, eframe::egui::Key::Num2);
+        settle(&mut w);
+        assert!(state(&w) == first, "there is no second one");
+    }
+}
+
+#[test]
+fn a_preset_brings_its_drawing_and_leaves_the_others_alone() {
+    let (mut w, _store) = open_with(FIDOO, "ui-preset-drawing");
+    click(&mut w, "Рисунки");
+    click(&mut w, "Закат");
+    click(&mut w, "Готово");
+    save_preset(&mut w, "С рисунком");
+    let sunset = app(&w).work().unwrap().drawing(0).unwrap().clone();
+    // The drawing changes after that.
+    let work = w.state_mut().as_mut().unwrap().work_mut();
+    let mut other = sunset.clone();
+    other.picture.set(0, Some([1, 2, 3]));
+    work.drawings[0] = Some(other.clone());
+    settle(&mut w);
+    put_on(&mut w, "С рисунком");
+    let work = app(&w).work().unwrap();
+    assert_eq!(work.drawing(0), Some(&other), "the user's own list keeps the new version");
+    assert_eq!(work.drawing(1), Some(&sunset));
+    assert_eq!(work.draft.base().light.unwrap().effect, Source::Drawing(1).number());
+    assert_eq!(work.draft.base().picture(1), sunset.picture.bytes(61), "the keyboard has it too");
+    put_on(&mut w, "Как было");
+    assert_eq!(app(&w).work().unwrap().draft.base().light.unwrap().effect, Source::Drawing(0).number());
+
+    // With all places taken a drawing goes only if a preset keeps it.
+    let work = w.state_mut().as_mut().unwrap().work_mut();
+    for (n, place) in work.drawings.iter_mut().enumerate() {
+        let mut d = other.clone();
+        d.picture.set(1, Some([n as u8 + 1, 0, 0]));
+        *place = Some(d);
+    }
+    let full = work.drawings.clone();
+    settle(&mut w);
+    click(&mut w, "С рисунком");
+    assert_eq!(app(&w).work().unwrap().drawings, full);
+}
+
+#[test]
+fn presets_are_renamed_updated_and_deleted_on_their_cards() {
+    let (mut w, store) = open(Model::Qk61V2, "ui-preset-cards");
+    save_preset(&mut w, "");
+    let names = |w: &Window| app(w).work().unwrap().presets.list.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&w), ["Пресет 1"], "without a name of its own it keeps the one it came with");
+    click(&mut w, "Переименовать");
+    w.event(Event::Text("Дом".into()));
+    w.step();
+    w.key_press(eframe::egui::Key::Enter);
+    settle(&mut w);
+    assert_eq!(names(&w), ["Дом"]);
+    click(&mut w, "Переименовать");
+    w.event(Event::Text("Нет".into()));
+    w.step();
+    w.key_press(eframe::egui::Key::Escape);
+    settle(&mut w);
+    assert_eq!(names(&w), ["Дом"], "Esc leaves the name alone");
+
+    w.state_mut().as_mut().unwrap().go(Page::Light);
+    settle(&mut w);
+    click(&mut w, "Спокойные");
+    click(&mut w, "Чистый цвет");
+    w.state_mut().as_mut().unwrap().go(Page::Presets);
+    settle(&mut w);
+    let light = state(&w).2;
+    assert_ne!(store.presets("qk61-v2").list[0].all.light, light);
+    click(&mut w, "Обновить");
+    assert_eq!(store.presets("qk61-v2").list[0].all.light, light);
+    assert!(w.query_by_label("Обновить").is_none());
+
+    click(&mut w, "Удалить");
+    assert_eq!(names(&w).len(), 1, "one click only asks");
+    click(&mut w, "Точно удалить");
+    assert!(names(&w).is_empty());
+    assert!(store.presets("qk61-v2").list.is_empty());
+}
+
+#[test]
+fn without_a_link_a_preset_waits_in_the_draft() {
+    let (mut w, _store) = open(Model::Qk75, "ui-preset-offline");
+    save_preset(&mut w, "Дом");
+    let before = state(&w);
+    let work = w.state_mut().as_mut().unwrap().work_mut();
+    work.presets.list[0].all.layers[0][usize::from(CAPS)] = 0x29;
+    w.state_mut().as_mut().unwrap().link = Link::Nothing;
+    settle(&mut w);
+    click(&mut w, "Дом");
+    let work = app(&w).work().unwrap();
+    assert!(state(&w) == before && !app(&w).is_writing(), "nothing is written");
+    assert_eq!(work.draft.key_edits(), [(cell(0, CAPS), 0x29)]);
+}
+
+#[test]
+fn flashing_loses_neither_the_light_nor_the_times() {
+    // The keyboard comes back with everything as new.
+    let (mut w, store) = open_with(FIDOO, "ui-flash-light");
+    click(&mut w, "Игры");
+    click(&mut w, "Змейка");
+    let a = w.state_mut().as_mut().unwrap();
+    let mut fidoo = a.work_mut().draft.base().fidoo.unwrap();
+    (fidoo.dark, fidoo.sleep, fidoo.mac) = (7, 0, Some(true));
+    a.work_mut().draft.refresh(fidoo);
+    let light = state(&w).2;
+    let all = app(&w).now(app(&w).work().unwrap(), String::new());
+    let mut copy = app(&w).work().unwrap().draft.base().clone();
+    drop(w);
+    copy.fidoo.as_mut().unwrap().build = [26, 1, 1];
+    let path = store.backup(&copy).unwrap();
+    let mut settings = store.settings();
+    settings.flashing = Some(Flashing { copy: path, since: now(), new_firmware: false, all: Some(Box::new(all)) });
+    store.save_settings(&settings).unwrap();
+    let mut w = open_in(FIDOO, &store);
+    wait(&mut w, |a| a.settings.flashing.is_none());
+    let base = app(&w).work().unwrap().draft.base();
+    let f = base.fidoo.unwrap();
+    assert_eq!((base.light, f.dark, f.sleep, f.mac), (light, 7, 0, Some(true)));
+}
+
+#[test]
+fn the_mode_for_windows_or_the_mac_is_one_click_away() {
+    let (mut w, _store) = open_with(FIDOO, "ui-mode");
+    click(&mut w, "Клавиши");
+    let mode = |w: &Window| app(w).work().unwrap().draft.base().fidoo.unwrap().mac;
+    assert_eq!(mode(&w), Some(false));
+    click(&mut w, "Включить режим Mac");
+    assert_eq!(mode(&w), Some(true));
+    click(&mut w, "Включить режим Windows");
+    assert_eq!(mode(&w), Some(false));
+    // The factory's firmware does not tell its mode.
+    let (mut w, _store) = open(Model::Qk61V2, "ui-no-mode");
+    click(&mut w, "Клавиши");
+    assert!(w.query_by_label("Включить режим Mac").is_none());
+}
+
+#[test]
+fn a_shortcut_that_goes_into_a_macro_does_not_switch_presets() {
+    let (mut w, _store) = open(Model::Qk61V2, "ui-preset-macro");
+    save_preset(&mut w, "Дом");
+    // This is how Windows and Linux tell that Ctrl is down.
+    let ctrl = Modifiers { ctrl: true, command: true, ..Default::default() };
+    click(&mut w, "Макросы");
+    click(&mut w, "Клавишу");
+    // The macro has a key already, and the new one comes last.
+    w.get_all_by_label("Задать нажатием").last().unwrap().click();
+    settle(&mut w);
+    w.key_press_modifiers(ctrl, eframe::egui::Key::Num1);
+    settle(&mut w);
+    let work = app(&w).work().unwrap();
+    assert!(work.presets.before.is_none(), "the preset has been left alone");
+    let steps = crate::macros::decode(work.draft.macros(), 16);
+    assert_eq!(steps[0].last(), Some(&crate::macros::Step::Tap { mods: 1, key: 0x1E }));
+    // Now that the key is caught, the same shortcut puts the preset on, and the new macro stays at hand.
+    w.key_press_modifiers(ctrl, eframe::egui::Key::Num1);
+    settle(&mut w);
+    let work = app(&w).work().unwrap();
+    assert!(work.presets.before.is_some() && work.draft.macro_edit().is_none());
 }

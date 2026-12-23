@@ -8,7 +8,7 @@ A replacement for the factory firmware of the CIDOO QK61 V2. It is the [open QMK
 - the battery level in percent;
 - times of your own after which the lights go out and the keyboard falls asleep, or never does.
 
-**This is a trial build.** It passes every check below, but nobody has run it on a real keyboard yet.
+**This is a trial build.** It passes every check below, but so far it has run on one real keyboard only.
 
 It is only for the QK61 **V2**. Other models have other wiring.
 
@@ -16,20 +16,23 @@ It is only for the QK61 **V2**. Other models have other wiring.
 
 Fidoo App does both on its Keyboard page: it fetches the right file, compares its checksum, saves a copy of the keymap and shows the steps. By hand:
 
-1. Save the keymap to a file. With the factory firmware step 3 erases it.
+1. Save the keymap to a file. Flashing may erase it.
 2. Unplug the cable and set the switch on the keyboard to cable mode.
 3. Hold Esc and plug the cable in. A drive appears.
 4. Copy the firmware file to that drive. The keyboard restarts by itself.
 
 The loader that shows this drive is not part of the firmware and stays as it is, so the factory's file goes in the same way.
 
-Esc works as long as the firmware runs, because the firmware looks at it and starts the loader. If the keyboard is dead after flashing, the reset button on the back of the circuit board opens the loader. The description of the open port names this button; for it the case has to come off.
+The loader looks at Esc itself before it starts the firmware. So it opens even if the firmware is broken. A restart from the app with Esc held down opens it as well, without touching the cable.
 
-The factory's file is version 0.0.2 of its firmware, V0102 in its own words. Keyboards are sold with newer ones, 0.0.6 has been seen, but CIDOO has not published them. So the way back may lead to an older firmware than the one the keyboard came with.
+There are two versions of the factory's firmware to go back to:
+
+- 0.0.6 is the newest one known. CIDOO has not published it. The file was read out of a keyboard that was sold with it, through the drive of its loader, and lies in [a release of its own](https://github.com/flopsy2iqq/fidoo-app/releases/tag/qk61-v2-0.0.6).
+- 0.0.2, V0102 in its own words, is the only one CIDOO has published. The app takes it from CIDOO's site.
 
 ## How it is checked
 
-There is no keyboard in the loop, so everything else is:
+A change reaches a real keyboard only after all of this:
 
 - `test/run.sh` builds `fidoo.c` for the computer, against stand-ins for the chip, the flash memory, the wireless module and QMK. The test talks to it as the app does, over the cable and over the dongle, restarts it, cuts the power at every step of saving, and throws thousands of random packets and key presses at it. It runs with the address and undefined behaviour sanitizers.
 - `qk61/apply.py` patches the port. Every change names the text it replaces, so another version of the port stops the build.
@@ -52,15 +55,18 @@ The chip has 128 KB of flash memory. Addresses count from its start.
 
 | From | What |
 | --- | --- |
-| `0x00000` | The loader. It takes files of up to about 82 KB; larger ones do not start |
-| `0x02000` | The firmware |
-| `0x1AA00` | Eight drawings, a page of 512 bytes each |
-| `0x1BA00` | Settings: a ring of 16 records of 64 bytes |
-| `0x1BE00` | Memory of the port: private data, then the keymap and macros from `0x1C000` |
+| `0x00000` | The loader. A byte of the firmware file ends up on its drive `0x5800` below its address in the memory |
+| `0x08000` | The firmware, 77,824 bytes at most |
+| `0x1B000` | Drawings: four pages of 512 bytes with two drawings each, and one page to spare |
+| `0x1BA00` | Settings: two pages with a ring of records of 64 bytes |
+| `0x1BE00` | Private data of the port |
+| `0x1C000` | Keymap and macros: two halves of 8 KB, written in turn |
 
-A record or a drawing is valid only with its last byte and its checksum, and the previous record stays until the new one is complete. So a power cut costs the last change at most. If the two areas of Fidoo hold anything else, nothing is ever written there: the keyboard works, but forgets its Fidoo settings without power.
+A record or a page of drawings is valid only with its last byte and its checksum, and the old one stays until the new one is complete. So a power cut costs the last change at most.
 
-The keymap of the factory's firmware is taken over as it is.
+When Windows puts files of its own on the loader's drive, they end up behind the firmware. So whatever is neither a whole record nor a whole page of drawings is erased as soon as its place is needed.
+
+The keymap of the factory's firmware is taken over if it is still there. On the one keyboard tried so far it was gone after flashing, on the way back to 0.0.6 as well, and the app brought it back from its copy.
 
 ## Licence
 
