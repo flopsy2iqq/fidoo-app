@@ -1,7 +1,7 @@
 //! The keyboard's real content and the user's edits, kept strictly apart.
 //! Nothing here talks to the keyboard: edits stay in the draft until they are written on purpose.
 
-use crate::board::{Board, Vendor};
+use crate::board::{Board, Model, Vendor};
 use crate::keycodes::{Action, Codec, TRANSPARENT};
 use crate::via::Fidoo;
 use serde::{Deserialize, Serialize};
@@ -79,6 +79,25 @@ impl Snapshot {
         if let Some(slot) = slot {
             *slot = code;
         }
+    }
+
+    /// Two generations of the factory's firmware for the QK61 V2 number some of their keys differently. The keys
+    /// that are still where the factory has put them tell which one this is: true for the newer. Without such keys
+    /// there is nothing to go by.
+    pub fn is_newest(&self, board: &Board) -> Option<bool> {
+        const FN: [usize; 2] = [2, 3];
+        const SIGNS: [(usize, Vendor); 3] =
+            [(5 * 16 + 5, Vendor::LightToggle), (4 * 16 + 2, Vendor::LampNext), (4 * 16 + 3, Vendor::LampHueUp)];
+        let ([old, new], Model::Qk61V2) = (board.vendor_keys, board.model) else { return None };
+        let codec = Codec { version: self.protocol };
+        let vote = |(layer, (cell, key)): (usize, (usize, Vendor))| {
+            let code = self.layers.get(layer).and_then(|l| l.get(cell)).copied().unwrap_or(0);
+            let Action::Vendor(n) = codec.decode(code) else { return 0 };
+            let is = |list: &[Vendor]| (list.get(n as usize) == Some(&key)) as i32;
+            is(new) - is(old)
+        };
+        let votes: i32 = FN.into_iter().flat_map(|l| SIGNS.map(|s| (l, s))).map(vote).sum();
+        (votes != 0).then_some(votes > 0)
     }
 
     pub fn picture(&self, slot: usize) -> &[u8] {
@@ -312,7 +331,6 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::Model;
 
     fn base() -> Snapshot {
         let board = Board::new(Model::Qk75);
@@ -379,6 +397,21 @@ mod tests {
         assert_eq!((d.code(a), d.code(b), d.waiting()), (cb, ca, 2));
         d.undo();
         assert_eq!(d.waiting(), 0);
+    }
+
+    #[test]
+    fn the_keymap_tells_which_firmware_it_is_from() {
+        let board = Board::new(Model::Qk61V2);
+        let mut s = Snapshot { layers: crate::keycodes::default_layers(&board), ..base() };
+        assert_eq!(s.is_newest(&board), Some(false));
+        // The newer firmware has the same keys in the same places under its own numbers.
+        for code in s.layers[2..].iter_mut().flatten().filter(|c| **c >= 0x7E08 && **c < 0x7E40) {
+            let same = |v: &Vendor| *v == board.vendor_keys[0][(*code - 0x7E00) as usize];
+            *code = board.vendor_keys[1].iter().position(same).map_or(0, |n| 0x7E00 + n as u16);
+        }
+        assert_eq!(s.is_newest(&board), Some(true));
+        s.layers[2..].iter_mut().for_each(|l| l.fill(TRANSPARENT));
+        assert_eq!(s.is_newest(&board), None);
     }
 
     #[test]

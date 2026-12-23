@@ -176,10 +176,12 @@ impl Work {
     }
 }
 
-/// The vendor keys in the order in which the firmware behind this content numbers them.
+/// The vendor keys in the order in which the firmware behind this content numbers them. `newest` counts if the
+/// content does not tell which firmware of the factory it is from.
 fn numbering(board: &Board, s: &Snapshot, newest: bool) -> &'static [Vendor] {
     let lists = board.vendor_keys;
-    lists[if newest && s.fidoo.is_none() { lists.len() - 1 } else { 0 }]
+    let last = s.fidoo.is_none() && s.is_newest(board).unwrap_or(newest);
+    lists[if last { lists.len() - 1 } else { 0 }]
 }
 
 struct Toast {

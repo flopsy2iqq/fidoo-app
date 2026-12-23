@@ -51,7 +51,7 @@ The interface is grey, with one white key in it. White marks what is chosen or m
 
 The settings interface has HID usage page `FF60`, usage `61`, and 32-byte reports.
 
-The QK61 V2 exists with at least two firmware generations that share one USB id. Their vendor keycodes are numbered differently, so the user picks the generation. The older one is the default because in it the number of "secondary sleep" is a memory reset.
+The QK61 V2 exists with at least two firmware generations that share one USB id. Their vendor keycodes are numbered differently. The app recognises the generation by the keys of the Fn layers that are still where the factory has put them. If there are none, the user picks it. The older one is the default because in it the number of "secondary sleep" is a memory reset.
 
 ## The 2.4 GHz dongle
 

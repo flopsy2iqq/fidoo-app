@@ -58,7 +58,7 @@ The factory firmware has its limits, so the QK61 V2 has one of ours:
 | Battery level on the computer | no | in percent |
 | Sleep time | fixed | from a minute to never |
 
-**It is still a trial build.** It passes all checks on a simulated keyboard, but nobody has run it on a real one yet. It leaves the keyboard's loader alone, so the factory firmware goes back in the same way.
+**It is still a trial build.** It passes all checks on a simulated keyboard, but nobody has run it on a real one yet. It leaves the keyboard's loader alone, so the factory firmware goes back in the same way. That is always V0102 of 7 November 2024, because CIDOO has published no other for the QK61 V2.
 
 Install it from the Keyboard page. Flashing may erase the keymap, so the app first saves a copy of it and only then shows the steps. When the keyboard is back, the app offers to restore everything.
 

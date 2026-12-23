@@ -1,4 +1,6 @@
-Первая версия Fidoo App для CIDOO QK61 V1, QK61 V2 и QK75.
+**Новое в 0.1.1.** Программа сама узнаёт по раскладке QK61 V2, заводская прошивка в ней 2024 или 2026 года. От этого зависит, что делают клавиши связи, сна и индикатора, раньше год нужно было выбирать самому.
+
+Fidoo App настраивает клавиатуры CIDOO QK61 V1, QK61 V2 и QK75:
 
 - Подсветка с живым видом каждого режима и отдельной настройкой индикатора
 - Рисунки: каждую клавишу можно закрасить отдельно
@@ -21,6 +23,8 @@
 
 ---
 
-First version of Fidoo App for the CIDOO QK61 V1, QK61 V2 and QK75: lighting with live miniatures, drawings key by key, a keymap editor with a draft and undo, macros, and automatic copies before every write.
+**New in 0.1.1:** the app recognises by the keymap whether a QK61 V2 has the factory firmware of 2024 or of 2026. It decides what the connection, sleep and indicator keys do, and you had to pick the year yourself before.
+
+Fidoo App sets up the CIDOO QK61 V1, QK61 V2 and QK75: lighting with live miniatures, drawings key by key, a keymap editor with a draft and undo, macros, and automatic copies before every write.
 
 For the QK61 V2 there is also a firmware of our own, with 56 new modes for the keys and 22 for the indicator, drawings, the battery level, sleep times and settings over the dongle, and a way back to the factory's. **It is a trial build:** it passes all checks on a simulated keyboard, but nobody has run it on a real one yet. Install it from the Keyboard page of the app, which saves a copy of the keymap first.
