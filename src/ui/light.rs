@@ -125,30 +125,6 @@ impl LightPage {
         self.small.remove(&source.number());
     }
 
-    /// Chooses lights without a mouse, for pictures of the app.
-    pub fn show_off(&mut self, work: &mut Work, effect: Option<u8>, lamp: Option<u8>, paint: bool) {
-        let natural = |light: Option<Light>, n: u8, best: Option<[u8; 3]>| {
-            let light = light.unwrap_or_default();
-            let [hue, sat, speed] = best.unwrap_or([light.hue, light.sat, light.speed]);
-            Light { effect: n, hue, sat, speed, ..light }
-        };
-        let mode = |n: u8| n.checked_sub(100).map(usize::from);
-        if let Some(n) = effect {
-            let best = mode(n).and_then(|m| MODES.get(m)).map(|m| m.best());
-            self.trial = Some(natural(work.draft.light(), n, best));
-        }
-        if let Some(n) = lamp {
-            let best = mode(n).and_then(|m| LAMP_MODES.get(m)).map(|m| m.best());
-            self.lamp = true;
-            self.lamp_trial = Some(natural(work.draft.lamp(), n, best));
-        }
-        if paint {
-            let picture = Start::Sunset.picture(&work.board);
-            work.drawings[0] = Some(Drawing { name: Start::Sunset.name().into(), picture, keys: work.board.keys.len() });
-            self.trial = Some(natural(work.draft.light(), Source::Drawing(0).number(), None));
-            self.easel = Some(Easel::new(0));
-        }
-    }
 }
 
 impl App {
@@ -286,6 +262,32 @@ impl App {
         }
         work.draft.set_light(light);
         self.send_light(work, channel::BACKLIGHT, light);
+    }
+
+    /// Chooses lights without a mouse, for pictures of the app.
+    pub fn show_off(&mut self, work: &mut Work, effect: Option<u8>, lamp: Option<u8>, paint: bool) {
+        let natural = |light: Option<Light>, n: u8, best: Option<[u8; 3]>| {
+            let light = light.unwrap_or_default();
+            let [hue, sat, speed] = best.unwrap_or([light.hue, light.sat, light.speed]);
+            Light { effect: n, hue, sat, speed, ..light }
+        };
+        let mode = |n: u8| n.checked_sub(100).map(usize::from);
+        self.light.found = false;
+        if let Some(n) = effect {
+            let best = mode(n).and_then(|m| MODES.get(m)).map(|m| m.best());
+            self.light_keys(work, natural(work.draft.light(), n, best));
+        }
+        if let Some(n) = lamp {
+            let best = mode(n).and_then(|m| LAMP_MODES.get(m)).map(|m| m.best());
+            self.light.lamp = true;
+            self.light_lamp(work, natural(work.draft.lamp(), n, best));
+        }
+        if paint {
+            let picture = Start::Sunset.picture(&work.board);
+            work.drawings[0] = Some(Drawing { name: Start::Sunset.name().into(), picture, keys: work.board.keys.len() });
+            self.light_keys(work, natural(work.draft.light(), Source::Drawing(0).number(), None));
+            self.light.easel = Some(Easel::new(0));
+        }
     }
 
     /// Takes a light off the keys, because it is about to go away.

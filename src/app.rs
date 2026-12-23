@@ -607,10 +607,7 @@ impl App {
             }
             if *frames == 6 && let Some(mut w) = self.work.take() {
                 let (effect, lamp, paint) = (shot.effect, shot.lamp, shot.paint);
-                self.light.show_off(&mut w, effect, lamp, paint);
-                if paint {
-                    self.send_picture(&mut w, 0);
-                }
+                self.show_off(&mut w, effect, lamp, paint);
                 self.work = Some(w);
             }
             let Some((shot, frames)) = &mut self.shot else { return };
@@ -996,6 +993,13 @@ fn paragraph(ui: &mut Ui, text: &str) {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
+    }
+
+    /// Nobody's mouse gets into the pictures of the app.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.shot.is_some() {
+            input.events.clear();
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
