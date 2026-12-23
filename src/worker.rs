@@ -1039,7 +1039,7 @@ mod tests {
         radio: Radio,
         file: std::fs::File,
         start: std::time::Instant,
-        /// Every talk that begins anew waits once.
+        /// How often it was silent. Every talk that begins anew waits for that.
         begun: Arc<std::sync::atomic::AtomicUsize>,
     }
 
@@ -1064,17 +1064,15 @@ mod tests {
             let code = self.radio.code(timeout)?;
             match code {
                 Some(c) => self.note(format_args!("code {c:02x}")),
-                None if !timeout.is_zero() => self.note(format_args!("nothing for {timeout:?}")),
+                None if !timeout.is_zero() => {
+                    self.note(format_args!("nothing for {timeout:?}"));
+                    self.begun.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 None => {}
             }
             Ok(code)
         }
 
-        fn pause(&mut self, time: Duration) {
-            self.note(format_args!("begins anew"));
-            self.begun.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            std::thread::sleep(time);
-        }
     }
 
     /// Waits until the keyboard is behind the dongle, reads all of it there and compares it with the copy in
@@ -1101,7 +1099,7 @@ mod tests {
         let file = std::fs::File::create(notes).unwrap();
         let mut line = Lamps::new(Noted { radio, file, start: Instant::now(), begun: begun.clone() }, Default::default());
         let start = Instant::now();
-        while !line.calls() && start.elapsed() < Duration::from_secs(15) {
+        while !line.calls() && start.elapsed() < Duration::from_secs(3) {
             std::thread::sleep(Duration::from_millis(50));
         }
         println!("the keyboard called after {:?}", start.elapsed());
@@ -1112,7 +1110,7 @@ mod tests {
         let time = |what: &str, s: &mut Session, f: &mut dyn FnMut(&mut Session)| {
             let (start, before) = (Instant::now(), begun.load(Relaxed));
             f(s);
-            println!("{what}: {:?}, begun anew {} times", start.elapsed(), begun.load(Relaxed) - before);
+            println!("{what}: {:?}, silent {} times", start.elapsed(), begun.load(Relaxed) - before);
         };
         let mut all = None;
         time("all of it", &mut s, &mut |s| all = Some(s.read().unwrap()));
@@ -1138,6 +1136,51 @@ mod tests {
         }
         times.sort();
         println!("100 small questions: {}, {}, {} ms (the fastest, the middle, the slowest)", times[0], times[50], times[99]);
-        println!("begun anew {} times", begun.load(Relaxed) - before);
+        println!("silent {} times", begun.load(Relaxed) - before);
+    }
+
+    /// The thread of the app itself with the real keyboard, wherever it is, and with a copy of what the app remembers
+    /// in the folder `FIDOO_SEEN`. Tells what the window would hear in `FIDOO_SECONDS`, and then how long the end takes.
+    #[test]
+    #[ignore]
+    fn the_real_app_thread_tells() {
+        use std::time::Instant;
+        let Some(seen) = std::env::var_os("FIDOO_SEEN") else { return };
+        let seconds = std::env::var("FIDOO_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
+        let store = temporary("thread");
+        for m in Board::all() {
+            if let Some(s) = Store::at((&seen).into()).last_seen(Board::new(m).id) {
+                println!("known: {} of {}, {:?}", s.keyboard, s.date, s.fidoo);
+                store.remember(&s).unwrap();
+            }
+        }
+        let start = Instant::now();
+        let worker = start_real(&store);
+        while start.elapsed() < Duration::from_secs(seconds) {
+            let Ok(event) = worker.events.recv_timeout(Duration::from_millis(200)) else { continue };
+            let what = match event {
+                Event::Nothing => "nothing is connected".to_owned(),
+                Event::Dongle => "a dongle".to_owned(),
+                Event::Connected { snapshot, radio } => {
+                    store.remember(&snapshot).unwrap();
+                    format!("connected, over the dongle: {radio}, {:?}, {:?}", snapshot.light, snapshot.fidoo)
+                }
+                Event::State(f) => format!("state {f:?}"),
+                Event::Asleep => "it does not answer".to_owned(),
+                Event::Written(_) => "written".to_owned(),
+                Event::BackedUp(p) => format!("copy {p:?}"),
+                Event::Trouble(t) => format!("trouble {t:?}"),
+            };
+            println!("{:8.3} {what}", start.elapsed().as_secs_f64());
+        }
+        let start = Instant::now();
+        let Worker { orders, events, .. } = worker;
+        drop(orders);
+        while events.recv_timeout(Duration::from_secs(5)).is_ok() {}
+        println!("ended after {:?}", start.elapsed());
+    }
+
+    fn start_real(store: &Store) -> Worker {
+        start(None, store.clone(), || {})
     }
 }

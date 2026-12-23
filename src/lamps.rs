@@ -16,13 +16,15 @@ const TAKEN: u8 = 0x08;
 /// Changes with every code of an answer, so that a lost one is noticed.
 const TURN: u8 = 0x20;
 
-/// A keyboard at rest looks at the lamps every 120 ms.
-const FIRST: Duration = Duration::from_millis(300);
-const NEXT: Duration = Duration::from_millis(150);
+/// A keyboard repeats a change after 24 ms, now and then after 36 ms. At rest it looks every 120 ms only.
+const ECHO: Duration = Duration::from_millis(60);
+/// The dongle loses about one change of the lamps in two hundred. Told again, it goes through.
+const REPEATS: usize = 5;
 const ANSWER: Duration = Duration::from_millis(700);
-/// After this time the keyboard has seen the lamps and has forgotten a message without an end.
+const NEXT: Duration = Duration::from_millis(300);
+/// If the keyboard says nothing for so long, it has seen the lamps and has forgotten a message without an end.
 const FORGET: Duration = Duration::from_millis(260);
-const TRIES: usize = 4;
+const TRIES: usize = 6;
 
 /// What the dongle does for the two sides.
 pub trait Wire: Send {
@@ -74,6 +76,18 @@ impl<W: Wire> Lamps<W> {
         self.wire.show(lamps)
     }
 
+    /// Lights the lamps and waits until the keyboard says that it has seen them.
+    fn tell(&mut self, lamps: u8) -> Result<Option<u8>> {
+        for _ in 0..REPEATS {
+            self.show(lamps)?;
+            let echo = self.wire.code(ECHO)?;
+            if echo.is_some() {
+                return Ok(echo);
+            }
+        }
+        Ok(None)
+    }
+
     /// Sends the packet and waits for the answer. Nothing comes back if something went wrong on the way, or `false`
     /// if there was nobody at all.
     fn attempt(&mut self, packet: &[u8; PACKET]) -> Result<std::result::Result<[u8; PACKET], bool>> {
@@ -82,17 +96,23 @@ impl<W: Wire> Lamps<W> {
             (Some(lamps), Some(then)) if then == locks => lamps,
             _ => {
                 self.show(locks)?;
-                self.wire.pause(FORGET);
+                // The time to forget begins with the last change.
+                let mut left = 100;
+                while self.wire.code(FORGET)?.is_some() && left > 0 {
+                    left -= 1;
+                }
                 locks
             }
         };
         while self.wire.code(Duration::ZERO)?.is_some() {}
         for (n, change) in std::iter::once(ALL).chain(changes(packet)).enumerate() {
             lamps ^= change;
-            self.show(lamps)?;
-            // Another code means that somebody has pressed Caps Lock meanwhile.
-            if self.wire.code(if n == 0 { FIRST } else { NEXT })? != Some(lamps | TAKEN) {
-                return Ok(Err(n > 0));
+            let echo = self.tell(lamps)?;
+            if echo != Some(lamps | TAKEN) {
+                // It has seen the lamps but has forgotten the beginning: a new one can follow at once. Any other code
+                // means that somebody has pressed Caps Lock meanwhile.
+                self.seen = (echo == Some(lamps)).then_some(locks);
+                return Ok(Err(n > 0 || echo.is_some()));
             }
         }
         let Some(answer) = self.listen(packet)? else { return Ok(Err(true)) };
@@ -132,13 +152,10 @@ impl<W: Wire> Lamps<W> {
             let certain = self.seen.take().is_some();
             // All three at once would begin a message.
             if lamps ^ locks == ALL {
-                self.show(lamps ^ 1)?;
-                if certain {
-                    self.wire.code(NEXT)?;
-                }
+                self.tell(lamps ^ 1)?;
             }
-            self.show(locks)?;
-            self.seen = (certain && self.wire.code(NEXT)? == Some(locks)).then_some(locks);
+            let echo = self.tell(locks)?;
+            self.seen = (certain && echo == Some(locks)).then_some(locks);
         }
         Ok(())
     }
@@ -218,12 +235,18 @@ pub mod tests {
         /// Trouble on the way: what happens at which change of the lamps.
         pub trouble: Vec<(usize, Trouble)>,
         pub waited: Duration,
+        /// Since the last change that the keyboard has noticed.
+        silent: Duration,
     }
 
     #[derive(Clone, Copy, PartialEq, Debug)]
     pub enum Trouble {
         /// The code for the change does not arrive.
         LostCode,
+        /// The dongle loses the change.
+        Lost,
+        /// It has forgotten the message when it notices the change.
+        Forgotten,
         /// The user presses a lock, and the system lights its lamp on all the keyboards.
         Lock(u8),
         /// One of the codes of the next answer does not arrive.
@@ -251,6 +274,7 @@ pub mod tests {
                 shown: vec![],
                 trouble: vec![],
                 waited: Duration::ZERO,
+                silent: Duration::ZERO,
             })))
         }
     }
@@ -261,6 +285,7 @@ pub mod tests {
             if change == 0 || self.asleep {
                 return;
             }
+            self.silent = Duration::ZERO;
             if self.open {
                 self.digits.push(change - 1);
             } else if change == ALL {
@@ -308,6 +333,11 @@ pub mod tests {
                 let locks = far.locks;
                 far.see(locks);
             }
+            match trouble {
+                Some(Trouble::Lost) => return Ok(()),
+                Some(Trouble::Forgotten) => far.open = false,
+                _ => {}
+            }
             far.see(lamps);
             match trouble {
                 Some(Trouble::LostCode) => drop(far.codes.pop_back()),
@@ -326,9 +356,8 @@ pub mod tests {
             let code = far.codes.pop_front();
             if code.is_none() {
                 far.waited += timeout;
-                if timeout > Duration::from_millis(100) {
-                    far.open = false;
-                }
+                far.silent += timeout;
+                far.open &= far.silent < Duration::from_millis(200);
             }
             Ok(code)
         }
@@ -391,7 +420,7 @@ pub mod tests {
     #[test]
     fn whatever_happens_on_the_way_the_packet_arrives_once_it_is_understood() {
         for place in 1..60 {
-            for trouble in [Trouble::LostCode, Trouble::Lock(2), Trouble::Lock(7), Trouble::TornAnswer] {
+            for trouble in [Trouble::LostCode, Trouble::Lost, Trouble::Forgotten, Trouble::Lock(2), Trouble::Lock(7), Trouble::TornAnswer] {
                 let (mut via, air) = far_away();
                 air.far().trouble.push((place, trouble));
                 via.set_light(3, 2, [77, 0]).unwrap();
@@ -425,7 +454,7 @@ pub mod tests {
         assert_eq!(via.version(), Err(Error::Silent));
         assert!(!via.calls());
         let mut far = air.far();
-        assert!(far.waited < Duration::from_millis(1500), "{:?}", far.waited);
+        assert!(far.waited < Duration::from_millis(2000), "{:?}", far.waited);
         assert_eq!(far.shown.last(), Some(&far.locks));
         // It wakes up and says so.
         far.asleep = false;

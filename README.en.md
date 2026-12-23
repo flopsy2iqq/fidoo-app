@@ -79,7 +79,7 @@ The source and the checks are described in [firmware](firmware/README.md). There
 
 With the factory firmware settings are changed over the cable only: set the switch on the keyboard to cable mode. The 2.4 GHz dongle carries nothing but key presses. Once the app has read the keyboard over the cable, you can prepare the keymap and lighting over the dongle too: the edits wait for the next connection.
 
-With the Fidoo firmware of version 0.1.5 or later no cable is needed. The dongle passes no data of programs, so Fidoo talks to the keyboard with the lamps of Num, Caps and Scroll Lock, and the keyboard answers with codes of media keys that mean nothing to the system. This is slower than the cable: lighting changes in a fraction of a second, and the first reading of an unknown keyboard takes about a minute. After that the app reads only what has changed. If the keyboard is asleep, new lighting waits until you press any key on it.
+With the Fidoo firmware of version 0.1.5 or later no cable is needed. The dongle passes no data of programs, so Fidoo talks to the keyboard with the lamps of Num, Caps and Scroll Lock, and the keyboard answers with codes of media keys that mean nothing to the system. This is slower than the cable: lighting changes in half a second, and the first reading of an unknown keyboard takes half a minute. After that the app reads only what has changed. If the keyboard is asleep, new lighting waits until you press any key on it.
 
 ## Linux
 
@@ -100,7 +100,7 @@ Copies and drafts are in `%APPDATA%\fidoo-app` on Windows and `~/.local/share/fi
 
 ## What has been tested
 
-The models, keycodes and modes come from CIDOO's official VIA files. Reading, writing, copies and bringing the keymap back after flashing are checked automatically against a keyboard made of memory. Every build opens the Linux window on a virtual screen and compares it with a picture from this file. On a real QK61 V2, reading and writing the keymap, all modes of the keys and the indicator, replacing the factory firmware 0.0.6 with Fidoo and going back to it, and bringing the keymap, macros and lighting back from the copy have been tested. Drawings, lighting and the keymap survive a restart there. There was no real QK61 V1 or QK75 at hand: if something behaves oddly, tell us in [Issues](https://github.com/flopsy2iqq/fidoo-app/issues).
+The models, keycodes and modes come from CIDOO's official VIA files. Reading, writing, copies and bringing the keymap back after flashing are checked automatically against a keyboard made of memory. Every build opens the Linux window on a virtual screen and compares it with a picture from this file. On a real QK61 V2, reading and writing the keymap, all modes of the keys and the indicator, replacing the factory firmware 0.0.6 with Fidoo and going back to it, and bringing the keymap, macros and lighting back from the copy have been tested. Drawings, lighting and the keymap survive a restart there. Over the dongle everything was read from it and compared with the copy, a key and a light were written, and it answered 200 questions out of 200. There was no real QK61 V1 or QK75 at hand: if something behaves oddly, tell us in [Issues](https://github.com/flopsy2iqq/fidoo-app/issues).
 
 ## Build it yourself
 

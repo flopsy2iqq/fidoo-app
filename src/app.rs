@@ -615,7 +615,7 @@ impl App {
         if let (true, Ok(mut copy)) = (store::is_fresh(&f.since), store::read::<Snapshot>(&f.copy)) {
             let now = work.draft.base();
             let other = matches!((copy.version, now.version), (Some(a), Some(b)) if a != b);
-            let flashed = other || copy.fidoo.map(|f| f.build) != now.fidoo.map(|f| f.build);
+            let flashed = other || copy.fidoo.map(|f| f.made()) != now.fidoo.map(|f| f.made());
             let same = (&copy.layers, &copy.knobs, &copy.macros) == (&now.layers, &now.knobs, &now.macros);
             if !copy.fits(&work.board) || same && !flashed {
                 // Another keyboard, or nothing has happened to this one yet.

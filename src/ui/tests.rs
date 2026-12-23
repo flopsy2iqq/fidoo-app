@@ -344,6 +344,25 @@ fn flashing_that_loses_nothing_asks_nothing() {
 }
 
 #[test]
+fn firmware_that_cannot_talk_through_the_dongle_is_offered_the_newer_one() {
+    let (mut w, _store) = open_with(FIDOO, "ui-newer");
+    w.set_size(eframe::egui::vec2(1160.0, 1500.0));
+    let offer = "К программе прилагается сборка новее: с ней настройки меняются и через донгл, без кабеля.";
+    let a = w.state_mut().as_mut().unwrap();
+    let mut fidoo = a.work_mut().draft.base().fidoo.unwrap();
+    fidoo.build = crate::firmware::own_date();
+    a.work_mut().draft.refresh(fidoo);
+    a.go(Page::Device);
+    settle(&mut w);
+    assert!(w.query_by_label(offer).is_none());
+    // The first builds with another protocol have the same date.
+    fidoo.protocol = 1;
+    w.state_mut().as_mut().unwrap().work_mut().draft.refresh(fidoo);
+    settle(&mut w);
+    assert!(w.query_by_label(offer).is_some());
+}
+
+#[test]
 fn the_steps_for_flashing_come_after_a_fresh_copy() {
     let (mut w, store) = open(Model::Qk61V2, "ui-steps");
     let copies = store.backups("qk61-v2").len();

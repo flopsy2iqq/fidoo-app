@@ -76,6 +76,11 @@ impl Fidoo {
     pub fn answers_by_radio(&self) -> bool {
         self.protocol >= 2
     }
+
+    /// Which build it is. Two builds of one day may still speak another protocol.
+    pub fn made(&self) -> (u8, [u8; 3]) {
+        (self.protocol, self.build)
+    }
 }
 
 /// What the keyboard holds, in short, so that nobody has to read all of it to know whether it has changed.

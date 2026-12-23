@@ -47,9 +47,9 @@ The effect of the keys (channel 3, value 2) and of the indicator (channel 2, val
 
 ## Through the dongle
 
-The dongle `36B0:3002` has an interface with usage page `FF60` too, but nothing that is sent there reaches the keyboard: its wireless module does not pass it on, and nothing the keyboard gives the module as an answer comes out of the dongle. This was measured on a real QK61 V2 with more than a thousand attempts in both directions.
+The dongle `36B0:3002` has an interface with usage page `FF60` too, but nothing that is sent there reaches the keyboard: its wireless module does not pass it on, and nothing the keyboard gives the module as an answer comes out of the dongle. This was measured on a real QK61 V2 with more than a thousand attempts in each direction.
 
-Two things do get through without a loss: the lamps of the three locks on the way to the keyboard, and media keys on the way back. So the packets travel in them. The firmware has done so since version 2 of this protocol.
+Two things do get through: the lamps of the three locks on the way to the keyboard, and media keys on the way back. So the packets travel in them. The firmware has done so since version 2 of this protocol.
 
 ### To the keyboard
 
@@ -61,7 +61,7 @@ Num Lock is bit 0 of the lamps, Caps Lock bit 1 and Scroll Lock bit 2. Only chan
 
 The checksum starts with `5A`. For every byte it is rotated to the left by one bit and then combined with the byte by exclusive or.
 
-The keyboard repeats every change with the media code `0110` + lamps, and adds `08` if the change belongs to a message. The next change follows only after the right code. Another code means that somebody has pressed a lock meanwhile, and then the message starts again.
+The keyboard repeats every change with the media code `0110` + lamps, and adds `08` if the change belongs to a message. The next change follows only after the right code. On the real keyboard the code comes after 24 ms, now and then after 36 ms, and the dongle loses about one change in two hundred. So lamps without an answer are shown again after 60 ms: showing the same lamps twice is not a change and does no harm. Another code means that somebody has pressed a lock meanwhile, and then the message starts again.
 
 ### From the keyboard
 
@@ -76,6 +76,8 @@ The 64 codes from `0110` on are free in the tables of USB, so they do nothing in
 - Without a change for 200 ms in the middle of a message the keyboard forgets it. After a second without any traffic the talk is over. During a talk the keyboard shows the lamps as they were before it.
 - A keyboard that has just connected or woken up sends the code `014F` by itself: it can be asked now. One that sleeps does not answer.
 - With the factory's firmware and with version 1 of this protocol nothing answers, and the lamps of the keyboard flicker.
+- After a failure show the lamps of the locks and wait until the keyboard has said nothing for 260 ms. Otherwise a new message may end up inside the old one.
+- On the real keyboard a small question takes half a second, and reading everything takes half a minute.
 
 ### Example
 

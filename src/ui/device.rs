@@ -263,11 +263,19 @@ impl App {
                     "This build forgets its modes and drawings when the keyboard loses power. Install a newer one.",
                 ));
             }
-            if f.build >= own_date() {
+            if f.build >= own_date() && f.answers_by_radio() {
                 return;
             }
             ui.add_space(4.0);
-            ui.label(format!("{} {}", tr("К программе прилагается сборка новее, от", "The app comes with a newer one, built on"), date(own_date())));
+            ui.label(if f.answers_by_radio() {
+                format!("{} {}", tr("К программе прилагается сборка новее, от", "The app comes with a newer one, built on"), date(own_date()))
+            } else {
+                tr(
+                    "К программе прилагается сборка новее: с ней настройки меняются и через донгл, без кабеля.",
+                    "The app comes with a newer one: with it settings change over the dongle too, without a cable.",
+                )
+                .to_owned()
+            });
         } else {
             ui.label(tr(
                 "Замена заводской прошивки: десятки новых режимов, рисунки по клавишам, свой индикатор, заряд в процентах, время сна и настройка через донгл без кабеля.",
