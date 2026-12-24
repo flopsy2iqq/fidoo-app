@@ -640,12 +640,20 @@ impl App {
         if over {
             self.settings.flashing = None;
             self.keep_settings();
+            if let Some(job) = self.device.install.as_mut().filter(|j| j.is_past_the_loader()) {
+                job.turn(Stage::Failed(tr("копия раскладки не прочиталась", "the copy of the keymap could not be read").into()));
+            }
         }
     }
 
     /// Returns false as long as nothing has happened to the keyboard.
     fn bring_back(&mut self, f: Flashing, work: &mut Work) -> bool {
-        if let (true, Ok(mut copy)) = (store::is_fresh(&f.since), store::read::<Snapshot>(&f.copy)) {
+        let installing = self.device.install.is_some();
+        if let (true, Ok(mut copy)) = (installing || store::is_fresh(&f.since), store::read::<Snapshot>(&f.copy)) {
+            if !copy.fits(&work.board) {
+                // Another keyboard.
+                return false;
+            }
             let now = work.draft.base();
             let other = matches!((copy.version, now.version), (Some(a), Some(b)) if a != b);
             let flashed = other || copy.fidoo.map(|f| f.made()) != now.fidoo.map(|f| f.made());
@@ -657,8 +665,8 @@ impl App {
                 }
                 job => job.is_some(),
             };
-            if !copy.fits(&work.board) || same && !flashed && !mine {
-                // Another keyboard, or nothing has happened to this one yet.
+            if same && !flashed && !mine {
+                // Nothing has happened to it yet.
                 return false;
             }
             if now.fidoo.is_none() {
