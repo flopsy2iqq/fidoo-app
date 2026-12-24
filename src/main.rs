@@ -13,6 +13,7 @@ mod hid;
 mod i18n;
 mod keycodes;
 mod lamps;
+mod loader;
 mod macros;
 mod preset;
 mod stage;
