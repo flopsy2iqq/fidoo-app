@@ -1,0 +1,25 @@
+name: Linux
+
+# The way from the app to a keyboard on a real Linux.
+on:
+  push:
+    branches: ["**"]
+    paths: [".github/workflows/linux.yml", ".github/linux.sh", "src/**", "light/**", "Cargo.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  devices:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: linux-${{ hashFiles('Cargo.lock') }}
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked --no-run
+      - run: sh .github/linux.sh

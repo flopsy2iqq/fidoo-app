@@ -361,7 +361,7 @@ pub const MODES: [Mode; 56] = {
         mode("shards", "Осколки", "Shards", Typing, Some((140, 245))),
         mode("speedo", "Спидометр", "Speedometer", Typing, None),
         mode("echo", "Эхо", "Echo", Typing, Some((130, 255))),
-        mode("spotlight", "Прожектор", "Spotlight", Typing, None),
+        mode("spotlight", "Прожектор", "Spotlight", Typing, Some((28, 120))),
         mode("duel", "Дуэль", "Duel", Typing, Some((0, 255))),
         mode("trainer", "Тренажёр", "Trainer", Typing, Some((160, 200))),
         mode("domino", "Домино", "Dominoes", Typing, Some((165, 245))),

@@ -102,6 +102,10 @@ impl App {
                 "Отвечает через донгл. Настройки можно менять без кабеля.",
                 "Answers over the dongle. Settings can be changed without a cable.",
             ),
+            _ if self.shut() => tr(
+                "Подключена, но система не пускает к ней программу.",
+                "It is plugged in, but the system keeps the app away from it.",
+            ),
             Link::Dongle if self.asleep(work) => tr(
                 "Не отвечает через донгл: спит, выключена или работает от кабеля. Нажмите на ней любую клавишу, и связь вернётся.",
                 "No answer over the dongle: it is asleep, off or on the cable. Press any key on it to bring it back.",

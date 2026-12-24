@@ -231,7 +231,7 @@ static ink echo(light_state *s, spot k, int i) {
 }
 const light_mode light_echo = {echo, 0, echo_press, 0};
 
-/* A beam follows the keys and uncovers a bright picture under the dark. n: its place. */
+/* A beam of the chosen colour follows the keys, paler in its middle. n: its place. */
 static void spotlight_step(light_state *s) {
     int x, y;
     lure(s, &x, &y);
@@ -240,7 +240,7 @@ static void spotlight_step(light_state *s) {
 }
 static ink spotlight(light_state *s, spot k, int i) {
     int far = light_far(k->x - WHOLE(s->n[0]), k->y - WHOLE(s->n[1]));
-    return light_hsv(k->x * 3 / 2 + k->y * 2 + s->t / 45, far < 12 ? 150 : 235, most(light_clamp(640 - far * 17), 3));
+    return light_hsv(s->look.hue, less(s->look.sat, far < 12 ? 70 : 0), most(light_clamp(640 - far * 17), 3));
 }
 const light_mode light_spotlight = {spotlight, spotlight_step, 0, 16};
 

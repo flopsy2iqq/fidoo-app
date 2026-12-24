@@ -32,8 +32,7 @@ pub enum Found {
 /// What of the dongle carries the talk: the keyboards, for their lamps, and the media keys.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Door {
-    /// The path and the number of the report with the lamps.
-    keyboards: Vec<(CString, u8)>,
+    keyboards: Vec<CString>,
     media: CString,
 }
 
@@ -49,11 +48,16 @@ impl Finder {
 
     pub fn look(&mut self) -> Result<Found> {
         self.api.reset_devices().map_err(io)?;
-        for model in Board::all() {
-            let b = Board::new(model);
-            self.api.add_devices(b.vid, b.pid).map_err(io)?;
+        if cfg!(windows) {
+            for model in Board::all() {
+                let b = Board::new(model);
+                self.api.add_devices(b.vid, b.pid).map_err(io)?;
+            }
+            self.api.add_devices(DONGLE.0, DONGLE.1).map_err(io)?;
+        } else {
+            // On Linux every search goes through all the devices, whatever it is for.
+            self.api.add_devices(0, 0).map_err(io)?;
         }
-        self.api.add_devices(DONGLE.0, DONGLE.1).map_err(io)?;
         let (mut dongle, mut keyboards, mut media) = (false, vec![], None);
         for d in self.api.device_list() {
             let id = (d.vendor_id(), d.product_id());
@@ -61,8 +65,7 @@ impl Finder {
             if id == DONGLE {
                 dongle = true;
                 match usage {
-                    // The second one shares its interface with the mouse and the media keys, so its reports have numbers.
-                    KEYS_USAGE => keyboards.push((d.path().to_owned(), if d.interface_number() == 0 { 0 } else { 6 })),
+                    KEYS_USAGE => keyboards.push(d.path().to_owned()),
                     MEDIA_USAGE => media = Some(d.path().to_owned()),
                     _ => {}
                 }
@@ -89,7 +92,7 @@ impl Finder {
     }
 
     pub fn radio(&self, door: &Door) -> Result<Radio> {
-        let lamps: Result<_> = door.keyboards.iter().map(|(path, report)| Lamp::open(&self.api, path, *report)).collect();
+        let lamps: Result<_> = door.keyboards.iter().map(|path| Lamp::open(&self.api, path)).collect();
         Ok(Radio { lamps: lamps?, media: self.api.open_path(&door.media).map_err(io)? })
     }
 }
@@ -184,7 +187,7 @@ mod system {
     pub struct Lamp(File);
 
     impl Lamp {
-        pub fn open(_: &HidApi, path: &CString, _: u8) -> Result<Lamp> {
+        pub fn open(_: &HidApi, path: &CString) -> Result<Lamp> {
             let path = path.to_string_lossy();
             // Without any rights, because nobody gets those.
             OpenOptions::new().access_mode(0).share_mode(3).open(&*path).map(Lamp).map_err(|e| Error::Io(e.to_string()))
@@ -221,11 +224,15 @@ mod system {
 mod system {
     use super::*;
 
+    /// The keyboard and the number of its report with the lamps.
     pub struct Lamp(HidDevice, u8);
 
     impl Lamp {
-        pub fn open(api: &HidApi, path: &CString, report: u8) -> Result<Lamp> {
-            api.open_path(path).map(|d| Lamp(d, report)).map_err(io)
+        pub fn open(api: &HidApi, path: &CString) -> Result<Lamp> {
+            let device = api.open_path(path).map_err(io)?;
+            let mut about = [0; hidapi::MAX_REPORT_DESCRIPTOR_SIZE];
+            let size = device.get_report_descriptor(&mut about).map_err(io)?;
+            Ok(Lamp(device, lamp_report(&about[..size]).unwrap_or(0)))
         }
 
         pub fn show(&self, lamps: u8) -> Result<()> {
@@ -244,9 +251,118 @@ mod system {
     }
 }
 
+/// The number of the report that lights the lamps, as the keyboard describes it itself. 0 means that its reports have
+/// no numbers.
+#[cfg(any(test, not(windows)))]
+fn lamp_report(mut about: &[u8]) -> Option<u8> {
+    const LAMPS: u32 = 8;
+    let (mut page, mut report) = (0, 0);
+    while let Some((head, rest)) = about.split_first() {
+        let size = [0, 1, 2, 4][(head & 3) as usize];
+        let value = rest.get(..size)?.iter().rev().fold(0, |v, b| v << 8 | *b as u32);
+        match head & 0xFC {
+            0x04 => page = value,
+            0x84 => report = value as u8,
+            0x90 if page == LAMPS => return Some(report),
+            _ => {}
+        }
+        about = &rest[size..];
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How the two keyboards of the dongle describe themselves. The second one shares its interface with the mouse,
+    /// the power keys and the media keys.
+    const PLAIN: &[u8] = &[
+        0x05, 1, 0x09, 6, 0xA1, 1, 0x05, 7, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0, 0x25, 1, 0x95, 8, 0x75, 1, 0x81, 2, 0x95, 1, 0x75, 8,
+        0x81, 1, 0x05, 7, 0x19, 0, 0x29, 0xFF, 0x15, 0, 0x26, 0xFF, 0, 0x95, 6, 0x75, 8, 0x81, 0, 0x05, 8, 0x19, 1, 0x29, 5, 0x95,
+        5, 0x75, 1, 0x91, 2, 0x95, 1, 0x75, 3, 0x91, 1, 0xC0,
+    ];
+    const SHARED: &[u8] = &[
+        0x05, 1, 0x09, 2, 0xA1, 1, 0x85, 2, 0x09, 1, 0xA1, 0, 0x05, 9, 0x19, 1, 0x29, 8, 0x15, 0, 0x25, 1, 0x95, 8, 0x75, 1, 0x81,
+        2, 0x05, 1, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7F, 0x95, 2, 0x75, 8, 0x81, 6, 0x09, 0x38, 0x95, 1, 0x81, 6, 0x05,
+        0x0C, 0x0A, 0x38, 2, 0x81, 6, 0xC0, 0xC0, 0x05, 1, 0x09, 0x80, 0xA1, 1, 0x85, 3, 0x19, 1, 0x2A, 0xB7, 0, 0x15, 1, 0x26, 0xB7,
+        0, 0x95, 1, 0x75, 16, 0x81, 0, 0xC0, 0x05, 0x0C, 0x09, 1, 0xA1, 1, 0x85, 4, 0x19, 1, 0x2A, 0xA0, 2, 0x15, 1, 0x26, 0xA0, 2,
+        0x95, 1, 0x75, 16, 0x81, 0, 0xC0, 0x05, 1, 0x09, 6, 0xA1, 1, 0x85, 6, 0x05, 7, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0, 0x25, 1,
+        0x95, 8, 0x75, 1, 0x81, 2, 0x05, 7, 0x19, 0, 0x29, 0xEF, 0x15, 0, 0x25, 1, 0x95, 0xF0, 0x75, 1, 0x81, 2, 0x05, 8, 0x19, 1,
+        0x29, 5, 0x95, 5, 0x75, 1, 0x91, 2, 0x95, 1, 0x75, 3, 0x91, 1, 0xC0,
+    ];
+
+    #[test]
+    fn a_keyboard_tells_which_report_lights_its_lamps() {
+        assert_eq!((lamp_report(PLAIN), lamp_report(SHARED)), (Some(0), Some(6)));
+        assert_eq!((lamp_report(&[]), lamp_report(&PLAIN[..40]), lamp_report(&[0x05])), (None, None, None));
+    }
+
+    /// The dongle of the QK61 V2 made by the kernel of Linux itself, with a keyboard made of memory behind it.
+    /// Everything between them and the app is real. Needs root and the module `uhid`, and stays for `FIDOO_SECONDS`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn the_kernel_makes_a_dongle() {
+        use crate::demo::DemoKeyboard;
+        use crate::lamps::tests::Air;
+        use std::fs::{File, OpenOptions};
+        use std::io::{Read, Write};
+        // From `linux/uhid.h`.
+        const OUTPUT: u32 = 6;
+        const CREATE: u32 = 11;
+        const INPUT: u32 = 12;
+        const DATA: usize = 4096;
+        let plug = |about: &[u8]| -> File {
+            let mut event = CREATE.to_le_bytes().to_vec();
+            event.extend(b"Fidoo test dongle");
+            event.resize(4 + 128 + 64 + 64, 0);
+            event.extend((about.len() as u16).to_le_bytes());
+            event.extend(3u16.to_le_bytes());
+            for number in [DONGLE.0 as u32, DONGLE.1 as u32, 1, 0] {
+                event.extend(number.to_le_bytes());
+            }
+            event.extend(about);
+            event.resize(4 + 128 + 64 + 64 + 4 + 16 + DATA, 0);
+            let mut device = OpenOptions::new().read(true).write(true).open("/dev/uhid").unwrap();
+            device.write_all(&event).unwrap();
+            device
+        };
+        let air = Air::new(DemoKeyboard::new(Model::Qk61V2).with_fidoo());
+        air.far().locks = 0;
+        let devices = [plug(PLAIN), plug(SHARED)];
+        for device in &devices {
+            let (mut device, mut media, air) = (device.try_clone().unwrap(), devices[1].try_clone().unwrap(), air.clone());
+            std::thread::spawn(move || {
+                let mut event = vec![0; 4 + 4372];
+                while device.read(&mut event).is_ok() {
+                    let size = u16::from_le_bytes([event[4 + DATA], event[5 + DATA]]) as usize;
+                    if u32::from_le_bytes(event[..4].try_into().unwrap()) != OUTPUT || size == 0 {
+                        continue;
+                    }
+                    let codes = {
+                        let mut far = air.far();
+                        far.see(event[3 + size]);
+                        std::mem::take(&mut far.codes)
+                    };
+                    // The keyboard looks at its lamps only now and then.
+                    if !codes.is_empty() {
+                        std::thread::sleep(Duration::from_millis(4));
+                    }
+                    for code in codes {
+                        let [low, high] = (CODES + code as u16).to_le_bytes();
+                        let mut input = INPUT.to_le_bytes().to_vec();
+                        input.extend([3, 0, MEDIA_REPORT, low, high]);
+                        media.write_all(&input).unwrap();
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+            });
+        }
+        let seconds = std::env::var("FIDOO_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
+        std::thread::sleep(Duration::from_secs(seconds));
+        println!("the lamps changed {} times", air.far().seen);
+    }
 
     /// The search runs all the time while the app waits, so it has to be cheap.
     /// Needs a desktop with USB devices: `cargo test looking -- --ignored --nocapture`.

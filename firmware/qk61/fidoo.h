@@ -11,7 +11,7 @@
 /* The day of this version. Fidoo App shows it. */
 #define FIDOO_YEAR 26
 #define FIDOO_MONTH 12
-#define FIDOO_DAY 24
+#define FIDOO_DAY 25
 
 /* Starting, waking and the reset to the defaults. */
 void fidoo_start(void);

@@ -73,8 +73,8 @@ impl Order {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Trouble {
-    /// The system does not let the app open the keyboard (Linux without a udev rule).
-    NoAccess(String),
+    /// The system does not let the app open the keyboard or its dongle (Linux without a udev rule).
+    NoAccess { dongle: bool, why: String },
     /// Firmware with a protocol this app does not know.
     TooOld(u16),
     Link(Error),
@@ -134,6 +134,12 @@ fn patience(store: &Store) -> u32 {
     if Board::all().into_iter().any(answers) { u32::MAX } else { 3 }
 }
 
+/// Linux opens a new device to the user a moment after it has appeared, so the first refusal does not count.
+fn refuse(times: &mut u32, dongle: bool, e: Error) -> Option<Event> {
+    *times += 1;
+    (*times == 2).then(|| Event::Trouble(Trouble::NoAccess { dongle, why: e.to_string() }))
+}
+
 /// Waits for a keyboard, serves it until it is gone, waits again.
 fn watch(store: Store, orders: &Receiver<Order>, tell: &dyn Fn(Event) -> bool, closing: &Arc<AtomicBool>) {
     let mut finder = match Finder::new() {
@@ -147,23 +153,36 @@ fn watch(store: Store, orders: &Receiver<Order>, tell: &dyn Fn(Event) -> bool, c
     // The way through the dongle, how many looks to wait there before the next question, and how many are left.
     let mut line: Option<Lamps<Radio>> = None;
     let (mut wait, mut pause, mut left) = (0u32, 1, 0);
+    // How many times in a row the system has refused to open what is there.
+    let mut refused = 0;
     loop {
         let found = finder.look().unwrap_or(Found::Nothing);
         let news = last.as_ref() != Some(&found);
         if news {
-            (line, wait, pause, left) = (None, 0, 1, patience(&store));
+            (line, wait, pause, left, refused) = (None, 0, 1, patience(&store), 0);
         }
-        let mut event = None;
+        let mut event = match &found {
+            Found::Nothing if news => Some(Event::Nothing),
+            Found::Dongle { .. } if news => Some(Event::Dongle),
+            _ => None,
+        };
         let session = match &found {
-            Found::Nothing => {
-                event = Some(Event::Nothing);
-                None
-            }
+            Found::Nothing => None,
             Found::Dongle { door } => {
-                event = Some(Event::Dongle);
                 // A keyboard with the Fidoo firmware calls when it wakes up. Without a call the questions become rare.
                 let called = line.as_mut().is_some_and(Lamps::calls);
-                line = line.take().or_else(|| finder.enter(door.as_ref()?, closing).ok());
+                if let (None, Some(door)) = (&line, door) {
+                    match finder.enter(door, closing) {
+                        Ok(l) => {
+                            line = Some(l);
+                            // The way in has just been opened.
+                            if std::mem::take(&mut refused) > 1 {
+                                event = Some(Event::Dongle);
+                            }
+                        }
+                        Err(e) => event = refuse(&mut refused, true, e).or(event),
+                    }
+                }
                 if called || wait == 0 && left > 0 {
                     (wait, pause, left) = (pause, (pause * 2).min(50), left.saturating_sub(1));
                     line.take().and_then(|l| Session::by_radio(Via::new(Box::new(l)), &store))
@@ -172,17 +191,16 @@ fn watch(store: Store, orders: &Receiver<Order>, tell: &dyn Fn(Event) -> bool, c
                     None
                 }
             }
-            Found::Cable { model, path, version } if news => match finder.open(path) {
+            Found::Cable { model, path, version } => match finder.open(path) {
                 Ok(link) => {
                     let s = Session::new(Via::new(Box::new(link)), Board::new(*model), store.clone());
                     Some(Session { version: Some(*version), ..s })
                 }
                 Err(e) => {
-                    event = Some(Event::Trouble(Trouble::NoAccess(e.to_string())));
+                    event = refuse(&mut refused, false, e);
                     None
                 }
             },
-            Found::Cable { .. } => None,
         };
         if let Some(mut s) = session {
             if !serve(&mut s, orders, tell, || finder.look().is_ok_and(|f| f == found)) {
@@ -192,7 +210,7 @@ fn watch(store: Store, orders: &Receiver<Order>, tell: &dyn Fn(Event) -> bool, c
             last = None;
             continue;
         }
-        if news && event.is_some_and(|e| !tell(e)) {
+        if event.is_some_and(|e| !tell(e)) {
             return;
         }
         last = Some(found);

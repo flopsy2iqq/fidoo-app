@@ -230,7 +230,9 @@ pub mod tests {
         lamps: u8,
         open: bool,
         digits: Vec<u8>,
-        codes: VecDeque<u8>,
+        pub codes: VecDeque<u8>,
+        /// How many changes of the lamps the keyboard has noticed.
+        pub seen: u32,
         pub shown: Vec<u8>,
         /// Trouble on the way: what happens at which change of the lamps.
         pub trouble: Vec<(usize, Trouble)>,
@@ -271,6 +273,7 @@ pub mod tests {
                 open: false,
                 digits: vec![],
                 codes: VecDeque::new(),
+                seen: 0,
                 shown: vec![],
                 trouble: vec![],
                 waited: Duration::ZERO,
@@ -280,11 +283,12 @@ pub mod tests {
     }
 
     impl Far {
-        fn see(&mut self, lamps: u8) {
+        pub fn see(&mut self, lamps: u8) {
             let change = lamps ^ std::mem::replace(&mut self.lamps, lamps);
             if change == 0 || self.asleep {
                 return;
             }
+            self.seen += 1;
             self.silent = Duration::ZERO;
             if self.open {
                 self.digits.push(change - 1);

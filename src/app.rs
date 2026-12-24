@@ -1,5 +1,6 @@
 //! The window: top bar, pages, the bar with unwritten edits.
 
+use crate::access;
 use crate::board::{Board, VENDOR_FIDOO, Vendor};
 use crate::draft::{Draft, Edits, Light, Place, Snapshot, Spot};
 use crate::drawing::{Drawing, SLOTS};
@@ -20,6 +21,7 @@ use crate::worker::{self, Event, Example, Order, Trouble, Worker};
 use eframe::egui::{self, Color32, Frame, Id, Label, Margin, Panel, Rect, RichText, Stroke, StrokeKind, Ui, vec2};
 use std::ffi::OsStr;
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -265,6 +267,8 @@ pub struct App {
     worker: Worker,
     work: Option<Work>,
     trouble: Option<Trouble>,
+    /// The answer of the system to the wish to be let in.
+    allowing: Option<Receiver<Result<(), String>>>,
     toast: Option<Toast>,
     asking: bool,
     /// What the question was about. Kept while the dialog goes away.
@@ -317,6 +321,7 @@ impl App {
             device: Default::default(),
             undo: false,
             trouble: None,
+            allowing: None,
             toast: None,
             asking: false,
             asked: vec![],
@@ -411,7 +416,12 @@ impl App {
 
     /// The keyboard has the Fidoo firmware and is behind the dongle, but it does not answer.
     pub fn asleep(&self, work: &Work) -> bool {
-        self.link == Link::Dongle && work.draft.base().fidoo.is_some_and(|f| f.answers_by_radio())
+        self.link == Link::Dongle && !self.shut() && work.draft.base().fidoo.is_some_and(|f| f.answers_by_radio())
+    }
+
+    /// The system does not let the app open what is plugged in.
+    pub fn shut(&self) -> bool {
+        matches!(self.trouble, Some(Trouble::NoAccess { .. }))
     }
 
     /// The keyboard answers again: it gets what was changed in the meantime.
@@ -535,8 +545,9 @@ impl App {
                     (self.writing, self.putting) = (false, None);
                     self.device.waits = None;
                     match &t {
-                        Trouble::NoAccess(_) | Trouble::TooOld(_) => {
-                            self.link = Link::Nothing;
+                        Trouble::NoAccess { .. } | Trouble::TooOld(_) => {
+                            let dongle = matches!(t, Trouble::NoAccess { dongle: true, .. });
+                            self.link = if dongle { Link::Dongle } else { Link::Nothing };
                             self.trouble = Some(t);
                         }
                         Trouble::Link(e) => {
@@ -799,6 +810,7 @@ impl App {
         }
         let text = match self.link {
             Link::Cable | Link::Radio => name,
+            _ if self.shut() => tr("Нет доступа", "No access"),
             Link::Dongle if fidoo.is_some_and(|f| f.answers_by_radio()) => tr("Клавиатура не отвечает", "The keyboard does not answer"),
             Link::Dongle => tr("Через донгл", "Over the dongle"),
             Link::Nothing => tr("Не подключена", "Not connected"),
@@ -876,18 +888,21 @@ impl App {
                 let text = tr("Fidoo понимает протокол VIA с версии 11. Здесь версия", "Fidoo needs VIA protocol 11 or newer. This one has");
                 paragraph(ui, &format!("{text} {v}."));
             }
-            Trouble::NoAccess(e) if cfg!(target_os = "linux") => {
-                headline(ui, tr("Система не пускает к клавиатуре", "The system blocks access to the keyboard"));
+            Trouble::NoAccess { dongle, why } if cfg!(target_os = "linux") => {
+                headline(ui, blocked(*dongle));
                 paragraph(ui, tr(
-                    "Один раз выполните эту команду в терминале и подключите клавиатуру заново.",
-                    "Run this command in a terminal once, then plug the keyboard in again.",
+                    "Это нужно один раз. Система спросит пароль, и программа сразу увидит клавиатуру.",
+                    "This is needed once. The system asks for the password, and the app sees the keyboard at once.",
                 ));
-                ui.add(Label::new(RichText::new(UDEV_COMMAND).monospace()).wrap().selectable(true));
                 ui.add_space(8.0);
-                if primary(ui, tr("Скопировать команду", "Copy the command")).clicked() {
-                    ui.ctx().copy_text(UDEV_COMMAND.into());
+                self.allow(ui);
+                ui.add_space(14.0);
+                muted(ui, tr("Или выполните это в терминале:", "Or run this in a terminal:"));
+                ui.add(Label::new(RichText::new(access::command()).monospace()).wrap().selectable(true));
+                if quiet(ui, tr("Скопировать команду", "Copy the command")).clicked() {
+                    ui.ctx().copy_text(access::command());
                 }
-                muted(ui, e);
+                muted(ui, why);
             }
             _ => {
                 headline(ui, tr("Клавиатура занята", "The keyboard is busy"));
@@ -897,6 +912,59 @@ impl App {
                 ));
             }
         }
+    }
+
+    /// The button that lets the app in on Linux.
+    fn allow(&mut self, ui: &mut Ui) {
+        if let Some(answer) = self.allowing.as_ref().map(|a| a.try_recv()) {
+            match answer {
+                Err(TryRecvError::Empty) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(tr("Жду пароль…", "Waiting for the password…"));
+                    });
+                    return;
+                }
+                Ok(Ok(())) => self.say(tr(
+                    "Доступ открыт. Если связи нет, выньте донгл или кабель и вставьте снова",
+                    "Access is open. If there is still no link, plug the dongle or the cable in again",
+                ), false),
+                Ok(Err(e)) => self.say(&format!("{} {e}", tr("Не вышло:", "Failed:")), true),
+                Err(TryRecvError::Disconnected) => {}
+            }
+            self.allowing = None;
+        }
+        if primary(ui, tr("Разрешить доступ", "Allow access")).clicked() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                // The window may be closed by then.
+                let _ = tx.send(access::allow());
+                ctx.request_repaint();
+            });
+            self.allowing = Some(rx);
+        }
+    }
+
+    /// Why there is no link, above the pages of a keyboard that is known from the last time.
+    fn trouble_bar(&mut self, ui: &mut Ui) {
+        let Some(t) = &self.trouble else { return };
+        let (text, blocked) = match t {
+            Trouble::NoAccess { dongle, .. } if cfg!(target_os = "linux") => (blocked(*dongle).to_owned(), true),
+            Trouble::TooOld(v) => (format!("{} {v}", tr("Прошивка слишком старая, протокол VIA", "The firmware is too old, VIA protocol")), false),
+            _ => (tr("Клавиатура занята: закройте VIA и вкладки с ней", "The keyboard is busy: close VIA and its browser tabs").to_owned(), false),
+        };
+        ui.horizontal_centered(|ui| {
+            ui.label(RichText::new(text).font(strong(14.0)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if blocked {
+                    self.allow(ui);
+                    if quiet(ui, tr("Скопировать команду", "Copy the command")).clicked() {
+                        ui.ctx().copy_text(access::command());
+                    }
+                }
+            });
+        });
     }
 
     /// `leaving` means that there is nothing left to write and the bar is on its way out.
@@ -1099,6 +1167,14 @@ impl App {
     }
 }
 
+fn blocked(dongle: bool) -> &'static str {
+    if dongle {
+        tr("Система не пускает программу к донглу", "The system keeps the app away from the dongle")
+    } else {
+        tr("Система не пускает программу к клавиатуре", "The system keeps the app away from the keyboard")
+    }
+}
+
 fn headline(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).font(strong(28.0)));
     ui.add_space(4.0);
@@ -1189,6 +1265,10 @@ impl App {
             return;
         };
         work.vendor = numbering(&work.board, work.draft.base(), self.settings.new_firmware && self.demo.is_none());
+        if self.trouble.is_some() {
+            let frame = Frame::new().fill(PANEL).inner_margin(Margin::symmetric(24, 0));
+            Panel::top("trouble").exact_size(EDITS).show_separator_line(false).frame(frame).show(ui, |ui| self.trouble_bar(ui));
+        }
         let light = work.draft.light_edits() != (None, None) || !work.unsent().is_empty();
         // A keyboard that is only asleep gets the light by itself.
         let edited = work.draft.waiting() > 0 || light && !self.asleep(&work);
@@ -1258,8 +1338,6 @@ fn battery(ui: &mut Ui, percent: u8, charging: bool) {
 pub fn demo_store() -> Store {
     Store::at(std::env::temp_dir().join("fidoo-example"))
 }
-
-pub const UDEV_COMMAND: &str = r#"printf 'KERNEL=="hidraw*", ATTRS{idVendor}=="36b0", TAG+="uaccess"\nKERNEL=="hidraw*", ATTRS{idVendor}=="28e9", ATTRS{idProduct}=="3008", TAG+="uaccess"\n' | sudo tee /etc/udev/rules.d/60-fidoo.rules && sudo udevadm control --reload"#;
 
 /// Opens a folder or a web page with the system's own program.
 pub fn open_outside(what: &OsStr) {
