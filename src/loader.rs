@@ -212,8 +212,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_knows_what_is_plugged_in() {
-        // Every computer has a host controller for USB, and nobody has this one.
-        assert!(system::plugged("USB") && !system::plugged("USB\\VID_03EB&PID_FFFF"));
+        // Every Windows has its volume manager, even one without any USB, and nobody has the other device.
+        assert!(system::plugged("ROOT\\VOLMGR") && !system::plugged("USB\\VID_03EB&PID_FFFF"));
     }
 
     #[test]
