@@ -75,6 +75,11 @@ while wanted not in files(drive.read_bytes()):
         sys.exit("the file has not come: " + str([len(f) for f in files(drive.read_bytes())]))
     time.sleep(0.2)
 print(f"the whole file is here after {time.time() - start:.1f} s", flush=True)
+# The real loader writes one sector after the other into the flash memory, so the file has to lie in one piece.
+at = drive.read_bytes().find(wanted)
+if at < 0:
+    sys.exit("the file is in pieces")
+print(f"it is in one piece from cluster {(at - 3584) // 1024 + 2} on", flush=True)
 time.sleep(1)
 (hub / "detach").write_text("0")
 print("the loader is closed", flush=True)

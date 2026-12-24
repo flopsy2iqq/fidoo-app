@@ -33,5 +33,5 @@ sudo python3 .github/loader.py firmware.bin > loader.txt 2>&1 || true
 wait
 cat loader.txt install.txt
 sudo dmesg | tail -25
-grep -q 'the whole file is here' loader.txt
+grep -q 'it is in one piece' loader.txt
 grep -q 'Closed' install.txt
