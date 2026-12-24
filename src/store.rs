@@ -27,6 +27,8 @@ pub struct Settings {
     /// The three colours of the indicator, from top to bottom.
     pub own: Option<[Rgb; 3]>,
     pub flashing: Option<Flashing>,
+    /// The build of the Fidoo firmware that the user does not want to hear about now.
+    pub later: Option<[u8; 3]>,
 }
 
 /// What to remember while the keyboard gets another firmware, because the keymap may be gone afterwards.

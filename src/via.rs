@@ -77,6 +77,11 @@ impl Fidoo {
         self.protocol >= 2
     }
 
+    /// Whether the app comes with a newer build.
+    pub fn is_outdated(&self) -> bool {
+        self.build < crate::firmware::own_date() || !self.answers_by_radio()
+    }
+
     /// Which build it is. Two builds of one day may still speak another protocol.
     pub fn made(&self) -> (u8, [u8; 3]) {
         (self.protocol, self.build)

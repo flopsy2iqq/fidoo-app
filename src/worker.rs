@@ -175,15 +175,16 @@ fn watch(store: Store, orders: &Receiver<Order>, tell: &dyn Fn(Event) -> bool, c
                     match finder.enter(door, closing) {
                         Ok(l) => {
                             line = Some(l);
-                            // The way in has just been opened.
-                            if std::mem::take(&mut refused) > 1 {
+                            // The way in has just been opened, so the questions begin anew.
+                            if std::mem::take(&mut refused) > 0 {
+                                (wait, pause, left) = (0, 1, patience(&store));
                                 event = Some(Event::Dongle);
                             }
                         }
                         Err(e) => event = refuse(&mut refused, true, e).or(event),
                     }
                 }
-                if called || wait == 0 && left > 0 {
+                if line.is_some() && (called || wait == 0 && left > 0) {
                     (wait, pause, left) = (pause, (pause * 2).min(50), left.saturating_sub(1));
                     line.take().and_then(|l| Session::by_radio(Via::new(Box::new(l)), &store))
                 } else {

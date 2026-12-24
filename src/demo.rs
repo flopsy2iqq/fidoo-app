@@ -85,7 +85,7 @@ impl DemoKeyboard {
             lamp_modes: LAMP_MODES.len() as u8,
             motions: MOTIONS.len() as u8,
             slots: m.pictures.len() as u8,
-            build: [26, 12, 23],
+            build: crate::firmware::own_date(),
             storable: true,
             battery: 78,
             dark: 3,

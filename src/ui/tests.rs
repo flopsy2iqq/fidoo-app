@@ -6,7 +6,7 @@ use crate::draft::{Light, Place, Spot};
 use crate::keycodes::{ALT, Action, CTRL, Codec, RIGHT, SHIFT};
 use crate::stage::Source;
 use crate::store::{Flashing, Store, now, temporary};
-use crate::ui::device::Kind;
+use crate::ui::install::Stage;
 use crate::worker::Example;
 use eframe::egui::{Event, Modifiers, PointerButton, Pos2, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
@@ -362,27 +362,65 @@ fn firmware_that_cannot_talk_through_the_dongle_is_offered_the_newer_one() {
     assert!(w.query_by_label(offer).is_some());
 }
 
-#[test]
-fn the_steps_for_flashing_come_after_a_fresh_copy() {
-    let (mut w, store) = open(Model::Qk61V2, "ui-steps");
-    let copies = store.backups("qk61-v2").len();
-    // All sections of the page have to be on the screen.
+fn stage(a: &App) -> Option<&Stage> {
+    a.device.install.as_ref().map(|j| &j.stage)
+}
+
+/// Opens the page of the keyboard with all its sections on the screen and says which keyboard it is.
+fn device_page(w: &mut Window) {
     w.set_size(eframe::egui::vec2(1160.0, 1500.0));
-    let a = w.state_mut().as_mut().unwrap();
-    a.go(Page::Device);
-    a.device.has(Kind::Factory, "factory.bin");
+    w.state_mut().as_mut().unwrap().go(Page::Device);
+    settle(w);
+}
+
+#[test]
+fn one_click_installs_the_firmware_and_brings_everything_back() {
+    let (mut w, store) = open(Model::Qk61V2, "ui-install");
+    let mine = |w: &Window| app(w).work().unwrap().draft.base().get(cell(0, CAPS));
+    w.state_mut().as_mut().unwrap().work_mut().draft.set(&[(cell(0, CAPS), 0x29)]);
     settle(&mut w);
-    assert!(w.query_by_label("Показать файл").is_none());
-    click(&mut w, "Сохранить копию и показать шаги");
-    wait(&mut w, |a| a.settings.flashing.is_some());
-    assert!(w.query_by_label("Показать файл").is_some());
+    click(&mut w, "Записать в клавиатуру");
+    click(&mut w, "Записать");
+    wait(&mut w, |a| a.work().unwrap().draft.waiting() == 0);
+    assert_eq!(mine(&w), Some(0x29));
+    let copies = store.backups("qk61-v2").len();
+    let light = app(&w).work().unwrap().draft.base().light;
+
+    device_page(&mut w);
+    click(&mut w, "Установить прошивку Fidoo");
+    assert_eq!(stage(app(&w)), None, "first the user says which keyboard it is");
+    w.get_all_by_label("У меня именно QK61 V2").next().unwrap().click();
+    settle(&mut w);
+    click(&mut w, "Установить прошивку Fidoo");
+    wait(&mut w, |a| matches!(stage(a), Some(Stage::Opening { .. })));
     assert_eq!(store.backups("qk61-v2").len(), copies + 1);
     assert!(store.settings().flashing.unwrap().copy.is_file());
-    // Another version starts from the beginning.
+    wait(&mut w, |a| stage(a) == Some(&Stage::Writing));
+    assert!(w.query_by_label("Отмена").is_none(), "half a firmware is none");
+    wait(&mut w, |a| stage(a) == Some(&Stage::Done));
+    let base = app(&w).work().unwrap().draft.base();
+    assert!(base.fidoo.is_some());
+    assert_eq!((mine(&w), base.light.map(|l| l.hue), store.settings().flashing), (Some(0x29), light.map(|l| l.hue), None));
+    assert!(w.query_by_label("Вернуть").is_none(), "nobody is asked about their own keymap");
+    click(&mut w, "Готово");
+    wait(&mut w, |a| a.device.install.is_none());
+}
+
+#[test]
+fn the_firmware_can_be_left_alone_until_the_loader_opens() {
+    let (mut w, store) = open_with(FIDOO, "ui-cancel");
+    device_page(&mut w);
     click(&mut w, "0.0.2");
+    click(&mut w, "Вернуть заводскую прошивку");
+    wait(&mut w, |a| matches!(stage(a), Some(Stage::Opening { .. })));
+    assert!(w.query_by_label("Заводская прошивка 0.0.2").is_some());
+    click(&mut w, "Отмена");
+    wait(&mut w, |a| a.device.install.is_none());
+    assert_eq!((store.settings().flashing, app(&w).link), (None, Link::Cable));
+    // The loader that has not been waited for any more does nothing.
+    std::thread::sleep(Duration::from_millis(400));
     settle(&mut w);
-    assert!(w.query_by_label("Показать файл").is_none());
-    assert!(w.query_by_label("Скачать заводскую прошивку").is_some());
+    assert!(app(&w).device.install.is_none() && app(&w).work().unwrap().draft.base().fidoo.is_some());
 }
 
 #[test]

@@ -196,6 +196,20 @@ impl Tabs {
     }
 }
 
+/// A window over the window. `shown` goes from 0 to 1 while it rises into its place and back while it sinks away.
+pub fn dialog<R>(ctx: &Context, id: Id, shown: f32, width: f32, add: impl FnOnce(&mut Ui) -> R) -> egui::ModalResponse<R> {
+    let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(10).inner_margin(24);
+    let lift = vec2(0.0, 18.0 * (1.0 - shown));
+    let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_CENTER, lift).fade_in(false);
+    let modal = egui::Modal::new(id).area(area).frame(frame.multiply_with_opacity(shown));
+    let shade = Color32::from_black_alpha((130.0 * shown) as u8);
+    modal.backdrop_color(shade).show(ctx, |ui| {
+        ui.multiply_opacity(shown);
+        ui.set_width(width);
+        add(ui)
+    })
+}
+
 /// Asks for the next picture of an animation: smooth in front of the user, slow in the background.
 pub fn animate(ctx: &egui::Context) {
     let wait = if ctx.input(|i| i.focused) { 33 } else { 150 };

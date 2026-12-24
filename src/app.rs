@@ -6,6 +6,7 @@ use crate::draft::{Draft, Edits, Light, Place, Snapshot, Spot};
 use crate::drawing::{Drawing, SLOTS};
 use crate::effects;
 use crate::engine::{Facts, Grid, Picture};
+use crate::firmware::own_date;
 use crate::i18n::{is_russian, plural, tr};
 use crate::keycodes::{Action, Codec, Legend, Names, layer_name, typed};
 use crate::preset::{Presets, Which};
@@ -14,11 +15,13 @@ use crate::store::{self, Flashing, Settings, Store};
 use crate::ui::motion::{self, ease, enter, follow, progress, switch};
 use crate::ui::theme::{self, *};
 use crate::ui::{
-    device::DevicePage, keyboard, keys::KeysPage, keys::usb_code, light::LightPage, macros::MacroPage, presets::PresetPage, window,
+    device::DevicePage,
+    install::{Install, Kind, Stage},
+    keyboard, keys::KeysPage, keys::usb_code, light::LightPage, macros::MacroPage, presets::PresetPage, window,
 };
 use crate::via::{Fidoo, channel};
 use crate::worker::{self, Event, Example, Order, Trouble, Worker};
-use eframe::egui::{self, Color32, Frame, Id, Label, Margin, Panel, Rect, RichText, Stroke, StrokeKind, Ui, vec2};
+use eframe::egui::{self, Frame, Id, Label, Margin, Panel, Rect, RichText, Stroke, StrokeKind, Ui, vec2};
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -263,8 +266,8 @@ pub struct App {
     down: Vec<u8>,
     /// When a wave of light set off over the keyboard: it has just been connected or written.
     wave: f64,
-    demo: Option<Example>,
-    worker: Worker,
+    pub demo: Option<Example>,
+    pub worker: Worker,
     work: Option<Work>,
     trouble: Option<Trouble>,
     /// The answer of the system to the wish to be let in.
@@ -487,7 +490,8 @@ impl App {
         facts
     }
 
-    fn listen_to_worker(&mut self, now: f64) {
+    fn listen_to_worker(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
         while let Ok(event) = self.worker.events.try_recv() {
             self.trouble = None;
             match event {
@@ -500,6 +504,9 @@ impl App {
                     let light = (snapshot.light, snapshot.lamp);
                     let woke = radio && self.work.as_ref().is_some_and(|w| self.asleep(w));
                     self.link = if radio { Link::Radio } else { Link::Cable };
+                    if let Some(job) = &mut self.device.install {
+                        job.missed();
+                    }
                     self.connected(*snapshot);
                     if let Some(w) = &mut self.work {
                         w.light_before = light;
@@ -527,28 +534,31 @@ impl App {
                         self.keep_settings();
                     }
                     self.connected(*s);
-                    match self.putting.take() {
-                        Some(name) => self.say(&on(&name), false),
-                        None => self.say(tr("Записано. Прежняя раскладка сохранена в копиях", "Written. The previous keymap is in the copies"), false),
+                    let restored = self.device.install.as_mut().filter(|j| j.stage == Stage::Restoring);
+                    match (self.putting.take(), restored) {
+                        (_, Some(job)) => job.turn(Stage::Done),
+                        (Some(name), _) => self.say(&on(&name), false),
+                        _ => self.say(tr("Записано. Прежняя раскладка сохранена в копиях", "Written. The previous keymap is in the copies"), false),
                     }
                 }
-                Event::BackedUp(path) => match self.device.waits.take() {
-                    Some(kind) => {
-                        if let Some(work) = self.work.take() {
-                            self.copied(&work, kind, path);
+                Event::BackedUp(path) => {
+                    let waits = self.device.install.as_ref().is_some_and(|j| j.stage == Stage::Copying);
+                    match self.work.take().filter(|_| waits) {
+                        Some(work) => {
+                            self.copied(ctx, &work, path);
                             self.work = Some(work);
                         }
+                        None => self.say(tr("Копия сохранена", "Copy saved"), false),
                     }
-                    None => self.say(tr("Копия сохранена", "Copy saved"), false),
-                },
+                }
                 Event::Trouble(t) => {
                     (self.writing, self.putting) = (false, None);
-                    self.device.waits = None;
-                    match &t {
+                    let text = match &t {
                         Trouble::NoAccess { .. } | Trouble::TooOld(_) => {
                             let dongle = matches!(t, Trouble::NoAccess { dongle: true, .. });
                             self.link = if dongle { Link::Dongle } else { Link::Nothing };
                             self.trouble = Some(t);
+                            continue;
                         }
                         Trouble::Link(e) => {
                             let text = if self.link == Link::Radio {
@@ -556,16 +566,18 @@ impl App {
                             } else {
                                 tr("Клавиатура не ответила. Проверьте кабель и режим", "The keyboard did not answer. Check the cable and mode")
                             };
-                            self.say(&format!("{text} ({e})"), true);
+                            format!("{text} ({e})")
                         }
                         Trouble::BackupFailed(e) => {
-                            let text = tr("Копия не сохранилась, поэтому запись отменена:", "The copy failed, so nothing was written:");
-                            self.say(&format!("{text} {e}"), true);
+                            format!("{} {e}", tr("Копия не сохранилась, поэтому запись отменена:", "The copy failed, so nothing was written:"))
                         }
                         Trouble::NotKept(n) => {
-                            let text = tr("Клавиатура приняла не всё. Не совпало:", "The keyboard did not keep everything. Differences:");
-                            self.say(&format!("{text} {n}"), true);
+                            format!("{} {n}", tr("Клавиатура приняла не всё. Не совпало:", "The keyboard did not keep everything. Differences:"))
                         }
+                    };
+                    match self.device.install.as_mut().filter(|j| matches!(j.stage, Stage::Copying | Stage::Restoring)) {
+                        Some(job) => job.turn(Stage::Failed(text)),
+                        None => self.say(&text, true),
                     }
                 }
             }
@@ -608,7 +620,8 @@ impl App {
     }
 
     /// The keyboard may have come back with another firmware. If its keymap is another one too, the copy from before
-    /// goes into the draft, and the app asks whether to write it.
+    /// goes into the draft, and the app asks whether to write it. If the app has installed the firmware itself, it writes
+    /// without a question, because this is the keymap that was there a minute ago.
     fn after_flashing(&mut self) {
         let Some(f) = self.settings.flashing.clone() else { return };
         let Some(mut work) = self.work.take() else { return };
@@ -617,7 +630,6 @@ impl App {
         if over {
             self.settings.flashing = None;
             self.keep_settings();
-            self.device = DevicePage::default();
         }
     }
 
@@ -628,7 +640,8 @@ impl App {
             let other = matches!((copy.version, now.version), (Some(a), Some(b)) if a != b);
             let flashed = other || copy.fidoo.map(|f| f.made()) != now.fidoo.map(|f| f.made());
             let same = (&copy.layers, &copy.knobs, &copy.macros) == (&now.layers, &now.knobs, &now.macros);
-            if !copy.fits(&work.board) || same && !flashed {
+            let mine = self.device.install.as_ref().is_some_and(Install::is_past_the_loader);
+            if !copy.fits(&work.board) || same && !flashed && !mine {
                 // Another keyboard, or nothing has happened to this one yet.
                 return false;
             }
@@ -643,11 +656,27 @@ impl App {
                 all.all.lamp = all.all.lamp.filter(|l| work.plays_lamp(Source::of(l.effect)));
                 self.wear(work, &all);
             }
-            for (p, code) in work.draft.key_edits() {
+            let edits = (work.draft.key_edits(), work.draft.macro_edit());
+            if mine {
+                work.load(&copy, f.new_firmware);
+                let lost = work.draft.waiting() > 0;
+                if lost {
+                    self.writing = true;
+                    self.order(Order::Write { keys: work.draft.key_edits(), macros: work.draft.macro_edit(), switches: false });
+                }
+                if let Some(job) = &mut self.device.install {
+                    job.turn(if lost { Stage::Restoring } else { Stage::Done });
+                }
+            }
+            // What the user has not written yet stays in the draft.
+            for (p, code) in edits.0 {
                 copy.put(p, code);
             }
-            copy.macros = work.draft.macro_edit().unwrap_or(copy.macros);
+            copy.macros = edits.1.unwrap_or(copy.macros);
             work.load(&copy, f.new_firmware);
+            if mine {
+                return true;
+            }
             if work.draft.waiting() > 0 {
                 (self.asking, self.restoring, self.asked) = (true, true, work.draft.key_edits());
             } else {
@@ -946,13 +975,21 @@ impl App {
         }
     }
 
-    /// Why there is no link, above the pages of a keyboard that is known from the last time.
-    fn trouble_bar(&mut self, ui: &mut Ui) {
-        let Some(t) = &self.trouble else { return };
-        let (text, blocked) = match t {
-            Trouble::NoAccess { dongle, .. } if cfg!(target_os = "linux") => (blocked(*dongle).to_owned(), true),
-            Trouble::TooOld(v) => (format!("{} {v}", tr("Прошивка слишком старая, протокол VIA", "The firmware is too old, VIA protocol")), false),
-            _ => (tr("Клавиатура занята: закройте VIA и вкладки с ней", "The keyboard is busy: close VIA and its browser tabs").to_owned(), false),
+    /// Whether the keyboard has an older build of the Fidoo firmware than the app and the user may want to hear of it.
+    fn has_news(&self, work: &Work) -> bool {
+        work.draft.base().fidoo.is_some_and(|f| f.is_outdated())
+            && self.settings.later != Some(own_date())
+            && self.device.install.is_none()
+            && Kind::Fidoo.image().is_some()
+    }
+
+    /// Why there is no link, or that there is a newer firmware. Stands above the pages.
+    fn notice(&mut self, ui: &mut Ui) {
+        let (text, blocked) = match &self.trouble {
+            Some(Trouble::NoAccess { dongle, .. }) if cfg!(target_os = "linux") => (blocked(*dongle).to_owned(), true),
+            Some(Trouble::TooOld(v)) => (format!("{} {v}", tr("Прошивка слишком старая, протокол VIA", "The firmware is too old, VIA protocol")), false),
+            Some(_) => (tr("Клавиатура занята: закройте VIA и вкладки с ней", "The keyboard is busy: close VIA and its browser tabs").to_owned(), false),
+            None => (tr("Для клавиатуры есть новая прошивка Fidoo", "There is a newer Fidoo firmware for the keyboard").to_owned(), false),
         };
         ui.horizontal_centered(|ui| {
             ui.label(RichText::new(text).font(strong(14.0)));
@@ -961,6 +998,14 @@ impl App {
                     self.allow(ui);
                     if quiet(ui, tr("Скопировать команду", "Copy the command")).clicked() {
                         ui.ctx().copy_text(access::command());
+                    }
+                } else if self.trouble.is_none() {
+                    if primary(ui, tr("Обновить", "Update")).clicked() {
+                        self.install(ui.ctx(), Kind::Fidoo);
+                    }
+                    if quiet(ui, tr("Позже", "Later")).clicked() {
+                        self.settings.later = Some(own_date());
+                        self.keep_settings();
                     }
                 }
             });
@@ -1028,14 +1073,7 @@ impl App {
         let keys = self.asked.clone();
         let names = work.names();
         let layers = work.draft.base().layers.len();
-        let dialog = Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(10).inner_margin(24);
-        // It rises into its place and sinks back.
-        let lift = vec2(0.0, 18.0 * (1.0 - shown));
-        let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_CENTER, lift).fade_in(false);
-        let modal = egui::Modal::new(id).area(area).frame(dialog.multiply_with_opacity(shown));
-        let answer = modal.backdrop_color(Color32::from_black_alpha((130.0 * shown) as u8)).show(ctx, |ui| {
-            ui.multiply_opacity(shown);
-            ui.set_width(520.0);
+        let answer = dialog(ctx, id, shown, 520.0, |ui| {
             if self.restoring {
                 title(ui, tr("Вернуть раскладку?", "Bring the keymap back?"));
                 muted(ui, tr(
@@ -1138,6 +1176,11 @@ impl App {
     /// How far the wave of light has got, while there is one.
     pub fn wave(&self, ctx: &egui::Context) -> Option<f32> {
         progress(ctx, self.wave, 0.9)
+    }
+
+    /// Whether any key is down, as far as the window hears about it.
+    pub fn is_key_down(&self) -> bool {
+        !self.down.is_empty()
     }
 
     /// Keys of the board that are down right now.
@@ -1244,10 +1287,16 @@ impl App {
 
     pub fn draw(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        self.listen_to_worker(ctx.input(|i| i.time));
+        self.listen_to_worker(&ctx);
         self.watch_keys(&ctx);
         self.contents(ui, &ctx);
         window::edges(ui);
+        // Half a firmware is none, and the loader would have to be opened once more.
+        let writing = self.device.install.as_ref().is_some_and(|j| j.stage == Stage::Writing);
+        if writing && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.say(tr("Прошивка ещё записывается, окно закроется после неё", "The firmware is still being written, close the window afterwards"), true);
+        }
         self.show_toast(&ctx);
         self.after_frame(&ctx);
     }
@@ -1265,9 +1314,9 @@ impl App {
             return;
         };
         work.vendor = numbering(&work.board, work.draft.base(), self.settings.new_firmware && self.demo.is_none());
-        if self.trouble.is_some() {
+        if self.trouble.is_some() || self.has_news(&work) {
             let frame = Frame::new().fill(PANEL).inner_margin(Margin::symmetric(24, 0));
-            Panel::top("trouble").exact_size(EDITS).show_separator_line(false).frame(frame).show(ui, |ui| self.trouble_bar(ui));
+            Panel::top("notice").exact_size(EDITS).show_separator_line(false).frame(frame).show(ui, |ui| self.notice(ui));
         }
         let light = work.draft.light_edits() != (None, None) || !work.unsent().is_empty();
         // A keyboard that is only asleep gets the light by itself.
@@ -1285,6 +1334,7 @@ impl App {
         let frame = Frame::new().fill(BACK).inner_margin(Margin { left: 24, right: 24, top: 4, bottom: 18 });
         egui::CentralPanel::default().frame(frame).show(ui, |ui| self.body(ui, &mut work, bar));
         self.ask(ctx, &work);
+        self.install_dialog(ctx, &mut work);
         let typing = ctx.memory(|m| m.focused().is_some());
         let shortcut = !typing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
         if std::mem::take(&mut self.undo) || shortcut {
@@ -1314,7 +1364,7 @@ fn on(name: &str) -> String {
     if is_russian() { format!("Включён пресет «{name}»") } else { format!("“{name}” is on") }
 }
 
-fn start(ctx: &egui::Context, demo: Option<Example>, store: &Store) -> Worker {
+pub fn start(ctx: &egui::Context, demo: Option<Example>, store: &Store) -> Worker {
     let ctx = ctx.clone();
     worker::start(demo, store.clone(), move || ctx.request_repaint())
 }

@@ -32,6 +32,17 @@ pub fn install(file: &Path, stop: &AtomicBool, tell: impl Fn(Step)) {
     });
 }
 
+/// The same for a keyboard that is only an example.
+pub fn pretend(stop: &AtomicBool, tell: impl Fn(Step)) {
+    let wait = |ms| std::thread::sleep(Duration::from_millis(if cfg!(test) { ms / 20 } else { ms }));
+    wait(6000);
+    if !stop.load(Relaxed) {
+        tell(Step::Open);
+        wait(6000);
+        tell(Step::Closed);
+    }
+}
+
 fn put(file: &Path) -> Result<(), String> {
     let copied = system::copy(file);
     // The loader may restart before the system has finished its list of files. So its end counts, not what the system
