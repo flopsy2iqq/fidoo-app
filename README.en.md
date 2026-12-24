@@ -76,7 +76,7 @@ The Keyboard page shows which one you have.
 One button on the Keyboard page installs it, the same way on Windows and on Linux:
 
 1. The app downloads the file and checks it, then saves a copy of the keymap, macros and lighting.
-2. You hold Esc on the keyboard. Its loader opens in no other way, so the app cannot do this for you. A keyboard with the Fidoo firmware restarts by itself. With the factory firmware you unplug the cable and plug it in again while holding Esc.
+2. You hold Esc on the keyboard. Its loader opens in no other way, so the app cannot do this for you. A keyboard with the Fidoo firmware restarts by itself. With the factory firmware you unplug the cable, press Esc and plug the cable in again while holding it.
 3. The app writes the firmware and puts the keymap, macros, lighting, drawings and sleep times back.
 
 The source and the checks are described in [firmware](firmware/README.md). There is no such firmware for the QK75 and the QK61 V1 yet.
