@@ -47,5 +47,8 @@ mod tests {
         for part in ["36b0", "28e9", "sudo tee /etc/udev/rules.d/60-fidoo.rules", "sudo udevadm trigger"] {
             assert!(c.contains(part), "{part} is missing in {c}");
         }
+        for readme in [include_str!("../README.md"), include_str!("../README.en.md")] {
+            assert!(readme.lines().any(|l| l == c), "the README has another command");
+        }
     }
 }

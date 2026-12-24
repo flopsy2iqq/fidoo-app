@@ -4,6 +4,7 @@
 use super::motion::switch;
 use super::theme::*;
 use crate::app::{App, Link, Work, open_outside, start};
+use crate::draft::Snapshot;
 use crate::firmware::{FACTORY, Image, dotted, way_back};
 use crate::i18n::tr;
 use crate::keycodes::Legend;
@@ -27,10 +28,18 @@ pub enum Kind {
 
 impl Kind {
     /// Builds from source do not know where the Fidoo firmware is.
-    pub fn image(self) -> Option<Image> {
+    fn image(self) -> Option<Image> {
         match self {
             Kind::Fidoo => Image::own(),
             Kind::Factory(n) => Some(Image::factory(FACTORY[n])),
+        }
+    }
+
+    /// Whether the keyboard has it now.
+    pub fn is_in(self, keyboard: &Snapshot) -> bool {
+        match self {
+            Kind::Fidoo => keyboard.fidoo.is_some_and(|f| !f.is_outdated()),
+            Kind::Factory(_) => keyboard.fidoo.is_none(),
         }
     }
 }
@@ -52,7 +61,7 @@ pub enum Stage {
 }
 
 pub struct Install {
-    kind: Kind,
+    pub kind: Kind,
     pub stage: Stage,
     /// When this stage began, and which step of the list it belongs to.
     since: Instant,
@@ -62,6 +71,8 @@ pub struct Install {
     spent: bool,
     /// The keyboard has started without the loader.
     missed: bool,
+    /// It does not restart when the app tells it to.
+    deaf: bool,
     file: Option<PathBuf>,
     download: Receiver<Result<PathBuf, String>>,
     steps: Option<Receiver<Step>>,
@@ -74,6 +85,8 @@ pub struct Install {
 const HOLD: Duration = Duration::from_millis(600);
 /// The loader opens within a second or not at all.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// Seconds after which the keyboard should be back.
+const LONG: f32 = 15.0;
 
 impl Install {
     pub fn turn(&mut self, stage: Stage) {
@@ -89,6 +102,11 @@ impl Install {
         (self.stage, self.since) = (stage, Instant::now());
     }
 
+    /// The copy is there, and nothing has changed in the keyboard yet.
+    pub fn is_waiting(&self) -> bool {
+        matches!(self.stage, Stage::Opening { .. })
+    }
+
     /// The file is on its way or already in the keyboard.
     pub fn is_past_the_loader(&self) -> bool {
         matches!(self.stage, Stage::Writing | Stage::Returning)
@@ -97,8 +115,15 @@ impl Install {
     /// The keyboard has started, but as usual.
     pub fn missed(&mut self) {
         if let Stage::Opening { asked } = &mut self.stage {
-            (*asked, self.missed) = (None, true);
+            *asked = None;
+            (self.missed, self.held, self.spent) = (true, None, false);
         }
+    }
+
+    /// The loader has closed, but the keyboard is as it was.
+    pub fn refused(&mut self) {
+        self.turn(Stage::Failed(tr("клавиатура вернулась с прежней прошивкой", "the keyboard came back with the firmware it had").into()));
+        self.step = 3;
     }
 
 }
@@ -110,6 +135,10 @@ impl Drop for Install {
 }
 
 impl App {
+    pub fn has_firmware(&self) -> bool {
+        self.demo.is_some() || Kind::Fidoo.image().is_some()
+    }
+
     /// The click that starts it all.
     pub fn install(&mut self, ctx: &Context, kind: Kind) {
         let (tx, download) = channel();
@@ -136,6 +165,7 @@ impl App {
             held: None,
             spent: false,
             missed: false,
+            deaf: false,
             file: None,
             download,
             steps: None,
@@ -146,10 +176,56 @@ impl App {
 
     /// The copy is safe, so the loader may open.
     pub fn copied(&mut self, ctx: &Context, work: &Work, copy: PathBuf) {
+        self.keep_for_later(work, copy);
+        self.await_loader(ctx);
+    }
+
+    /// What has to come back after the flashing, even if the app is closed in between.
+    fn keep_for_later(&mut self, work: &Work, copy: PathBuf) {
         let all = Some(Box::new(self.now(work, String::new())));
         self.settings.flashing = Some(Flashing { copy, since: store::now(), new_firmware: self.settings.new_firmware, all });
         self.keep_settings();
-        self.await_loader(ctx);
+    }
+
+    /// The keyboard was plugged in without its loader and has been read. That is newer than the copy.
+    pub fn copy_again(&mut self) {
+        let Some(work) = self.work.take() else { return };
+        match self.store.backup(work.draft.base()) {
+            Ok(copy) => self.keep_for_later(&work, copy),
+            Err(e) => {
+                if let Some(job) = &mut self.device.install {
+                    job.turn(Stage::Failed(e.to_string()));
+                }
+            }
+        }
+        self.work = Some(work);
+    }
+
+    /// What the thread that waits for the loader tells. It has to be heard before the keyboard, because the loader
+    /// closes before the keyboard comes back.
+    pub fn listen_to_loader(&mut self, ctx: &Context) {
+        while let Some(job) = &mut self.device.install
+            && let Some(step) = job.steps.as_ref().and_then(|s| s.try_recv().ok())
+        {
+            match (step, &job.stage) {
+                (Step::Open, Stage::Opening { .. }) => {
+                    job.turn(Stage::Writing);
+                    if self.demo.is_some() {
+                        self.link = Link::Nothing;
+                    }
+                }
+                (Step::Closed, Stage::Writing) => {
+                    job.turn(Stage::Returning);
+                    if let Some(Example { model, .. }) = self.demo {
+                        // The example comes back with the firmware that it has got, and with everything as new.
+                        self.demo = Some(Example { model, fidoo: job.kind == Kind::Fidoo });
+                        self.worker = start(ctx, self.demo, &self.store);
+                    }
+                }
+                (Step::Failed(e), Stage::Writing) => job.turn(Stage::Failed(e)),
+                _ => {}
+            }
+        }
     }
 
     fn await_loader(&mut self, ctx: &Context) {
@@ -174,16 +250,13 @@ impl App {
 
     /// Goes on as soon as there is something to go on with.
     fn advance(&mut self, ctx: &Context, work: &mut Work, job: &mut Install) -> Option<PathBuf> {
-        let answer = match &job.steps {
-            Some(steps) => steps.try_recv().ok(),
-            None => None,
-        };
-        match (&mut job.stage, answer) {
-            (Stage::Fetching, _) => match job.download.try_recv() {
+        let lost = !self.link.works();
+        match &mut job.stage {
+            Stage::Fetching => match job.download.try_recv() {
                 Ok(Ok(path)) => {
                     job.file = Some(path);
                     job.turn(Stage::Copying);
-                    if self.link.works() {
+                    if !lost {
                         self.order(Order::Backup);
                     } else {
                         match self.store.backup(work.draft.base()) {
@@ -193,44 +266,34 @@ impl App {
                     }
                 }
                 Ok(Err(e)) => job.turn(Stage::Failed(e)),
-                Err(TryRecvError::Disconnected) => job.turn(Stage::Failed(String::new())),
+                Err(TryRecvError::Disconnected) => job.turn(Stage::Failed(tr("загрузка прервалась", "the download has stopped").into())),
                 Err(TryRecvError::Empty) => {}
             },
-            (_, Some(Step::Failed(e))) => job.turn(Stage::Failed(e)),
-            (Stage::Opening { .. }, Some(Step::Open)) => {
-                job.turn(Stage::Writing);
-                if self.demo.is_some() {
-                    self.link = Link::Nothing;
-                }
+            Stage::Copying | Stage::Restoring if lost => {
+                job.turn(Stage::Failed(tr("связь с клавиатурой пропала", "the link to the keyboard is gone").into()));
             }
-            (Stage::Writing, Some(Step::Closed)) => {
-                job.turn(Stage::Returning);
-                if let Some(Example { model, .. }) = self.demo {
-                    // The example comes back with the firmware that it has got, and with everything as new.
-                    self.demo = Some(Example { model, fidoo: job.kind == Kind::Fidoo });
-                    self.worker = start(ctx, self.demo, &self.store);
-                }
-            }
-            (Stage::Opening { asked }, _) => {
+            Stage::Opening { asked } => {
                 let down = self.is_key_down();
                 job.spent &= down;
                 job.held = if down && !job.spent { job.held.or(Some(Instant::now())) } else { None };
                 if asked.is_some_and(|a| a.elapsed() > PATIENCE) && self.link == Link::Cable {
-                    (*asked, job.missed) = (None, true);
+                    (*asked, job.deaf) = (None, true);
                 }
-                if asked.is_none() && self.takes_orders(work) && job.held.is_some_and(|h| h.elapsed() >= HOLD) {
+                if asked.is_none() && self.takes_orders(work, job) && job.held.is_some_and(|h| h.elapsed() >= HOLD) {
                     self.open_loader(job);
                 }
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
+            // After some time there is something else to say.
+            Stage::Returning => ctx.request_repaint_after(Duration::from_millis(500)),
             _ => {}
         }
         None
     }
 
     /// Whether the keyboard restarts when the app says so. Otherwise somebody has to pull the cable.
-    fn takes_orders(&self, work: &Work) -> bool {
-        self.link == Link::Cable && work.draft.base().fidoo.is_some()
+    fn takes_orders(&self, work: &Work, job: &Install) -> bool {
+        self.link == Link::Cable && work.draft.base().fidoo.is_some() && !job.deaf
     }
 
     fn open_loader(&mut self, job: &mut Install) {
@@ -262,7 +325,11 @@ impl App {
                 ui.set_min_height(104.0);
                 self.now_do(ui, work, &job);
             });
-            ui.horizontal(|ui| buttons(ui, &job, self.takes_orders(work))).inner
+            ui.horizontal(|ui| {
+                ui.set_min_height(36.0);
+                buttons(ui, &job, self.takes_orders(work, &job))
+            })
+            .inner
         });
         match pressed.inner.filter(|_| !job.leaving) {
             Some(Press::Restart) => self.open_loader(&mut job),
@@ -299,7 +366,7 @@ impl App {
             Stage::Fetching => busy(ui, tr("Скачиваю и сверяю контрольную сумму…", "Downloading and comparing the checksum…")),
             Stage::Copying => busy(ui, tr("Читаю клавиатуру и сохраняю копию…", "Reading the keyboard and saving the copy…")),
             Stage::Opening { asked } => {
-                let by_order = self.takes_orders(work);
+                let by_order = self.takes_orders(work, job);
                 let (what, why) = if asked.is_some() {
                     (tr("Не отпускайте Esc", "Keep holding Esc"), tr("Клавиатура перезапускается.", "The keyboard is restarting."))
                 } else if by_order && job.missed {
@@ -348,7 +415,7 @@ impl App {
                 // The loader does not tell how far it is, so the bar slows down towards its end.
                 progress_bar(ui, 1.0 - (-time / 3.2).exp());
             }
-            Stage::Returning if time < 15.0 => busy(ui, tr("Клавиатура запускается с новой прошивкой…", "The keyboard starts with its new firmware…")),
+            Stage::Returning if time < LONG => busy(ui, tr("Клавиатура запускается с новой прошивкой…", "The keyboard starts with its new firmware…")),
             Stage::Returning => advice(
                 ui,
                 tr("Выньте кабель и вставьте снова", "Unplug the cable and plug it in again"),
@@ -407,6 +474,8 @@ fn buttons(ui: &mut Ui, job: &Install, takes_orders: bool) -> Option<Press> {
                 key(ui, false, tr("Esc зажата, перезапустить", "Esc is down, restart"), Press::Restart);
             }
         }
+        // The copy still comes back when the keyboard does.
+        Stage::Returning if job.since.elapsed().as_secs_f32() > LONG => key(ui, false, tr("Закрыть", "Close"), Press::Close),
         // Whoever closes the dialog now changes nothing any more, so there is nothing to click.
         Stage::Writing | Stage::Returning | Stage::Restoring => {}
         Stage::Done => key(ui, true, tr("Готово", "Done"), Press::Close),

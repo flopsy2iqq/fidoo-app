@@ -7,8 +7,8 @@
 3. Only changed keys are written, then the whole keymap is read again and compared.
 4. VIA's commands for keymap reset (`06`), EEPROM reset (`0A`), bootloader (`0B`) and macro reset (`10`) are not implemented at all. The Fidoo firmware has a command of its own that restarts the keyboard, so that the loader can open. It takes the word LOAD and the cable, and the app sends it only from the steps that come after a fresh copy.
 5. Keycodes that erase the keyboard's memory are shown if a keymap has them, but never offered.
-6. The app does not flash firmware. It hands over a file with the right checksum and explains the steps, and only after it has saved a copy of the keymap.
-7. A keyboard that comes back with another keymap after flashing gets the copy offered. It goes into the draft, and nothing is written before the answer. Lights, sleep times and the mode for Windows or the Mac come back at once.
+6. The app writes firmware only after a click, a file with the right checksum and a fresh copy of the keymap. It puts the file on one drive only: the one that belongs to the loader, which it knows by its USB id and its size. Until then the installer can be left at any moment.
+7. A keyboard that comes back from the installer gets the copy from a minute before at once, and every key is compared afterwards. If the app was closed in between or the firmware was flashed by hand, the copy goes into the draft, and nothing is written before the answer. Lights, sleep times and the mode for Windows or the Mac come back at once in both cases.
 8. Putting a preset on is an answer already, so its keys are written without another question. What no preset holds is kept first, as the card "As it was".
 
 ## Parts
@@ -28,6 +28,8 @@
 | `macros.rs` | Macro steps and their byte format |
 | `effects.rs` | On-screen version of the light effects |
 | `firmware.rs` | Download and check of the factory's firmware and of Fidoo's |
+| `loader.rs` | Finds the drive of the loader on Windows and Linux and puts the file there |
+| `access.rs` | The rule of udev that lets the app in on Linux |
 | `engine.rs`, `light/` | The light engine, written in C, because the firmware runs the same code |
 | `drawing.rs`, `stage.rs` | Drawings, and what the keys on the screen show |
 | `app.rs`, `ui/` | The window |

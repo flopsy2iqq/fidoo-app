@@ -243,6 +243,8 @@ pub struct Shot {
     pub lamp: Option<u8>,
     /// Opens a drawing for painting.
     pub paint: bool,
+    /// Installs the Fidoo firmware into the example.
+    pub install: bool,
     /// Which frame to save, to look at a movement halfway.
     pub frame: u32,
 }
@@ -268,7 +270,7 @@ pub struct App {
     wave: f64,
     pub demo: Option<Example>,
     pub worker: Worker,
-    work: Option<Work>,
+    pub work: Option<Work>,
     trouble: Option<Trouble>,
     /// The answer of the system to the wish to be let in.
     allowing: Option<Receiver<Result<(), String>>>,
@@ -505,6 +507,8 @@ impl App {
                     let woke = radio && self.work.as_ref().is_some_and(|w| self.asleep(w));
                     self.link = if radio { Link::Radio } else { Link::Cable };
                     if let Some(job) = &mut self.device.install {
+                        // A key that was held during a restart may never have been let go for the system.
+                        self.down.clear();
                         job.missed();
                     }
                     self.connected(*snapshot);
@@ -575,9 +579,11 @@ impl App {
                             format!("{} {n}", tr("Клавиатура приняла не всё. Не совпало:", "The keyboard did not keep everything. Differences:"))
                         }
                     };
-                    match self.device.install.as_mut().filter(|j| matches!(j.stage, Stage::Copying | Stage::Restoring)) {
-                        Some(job) => job.turn(Stage::Failed(text)),
-                        None => self.say(&text, true),
+                    match &mut self.device.install {
+                        // The keyboard may restart before it has answered.
+                        Some(job) if matches!(job.stage, Stage::Opening { asked: Some(_) }) => {}
+                        Some(job) if matches!(job.stage, Stage::Copying | Stage::Restoring) => job.turn(Stage::Failed(text)),
+                        _ => self.say(&text, true),
                     }
                 }
             }
@@ -616,7 +622,11 @@ impl App {
         if self.work.as_mut().is_some_and(|w| w.adopt(before.as_ref())) {
             self.keep_soon();
         }
-        self.after_flashing();
+        if self.device.install.as_ref().is_some_and(Install::is_waiting) {
+            self.copy_again();
+        } else {
+            self.after_flashing();
+        }
     }
 
     /// The keyboard may have come back with another firmware. If its keymap is another one too, the copy from before
@@ -640,7 +650,13 @@ impl App {
             let other = matches!((copy.version, now.version), (Some(a), Some(b)) if a != b);
             let flashed = other || copy.fidoo.map(|f| f.made()) != now.fidoo.map(|f| f.made());
             let same = (&copy.layers, &copy.knobs, &copy.macros) == (&now.layers, &now.knobs, &now.macros);
-            let mine = self.device.install.as_ref().is_some_and(Install::is_past_the_loader);
+            let mine = match self.device.install.as_mut().filter(|j| j.is_past_the_loader()) {
+                Some(job) if !job.kind.is_in(now) => {
+                    job.refused();
+                    return false;
+                }
+                job => job.is_some(),
+            };
             if !copy.fits(&work.board) || same && !flashed && !mine {
                 // Another keyboard, or nothing has happened to this one yet.
                 return false;
@@ -765,6 +781,9 @@ impl App {
                     self.example_presets(&mut w);
                 }
                 self.work = Some(w);
+            }
+            if self.shot.as_ref().is_some_and(|(shot, frames)| shot.install && *frames == 20) {
+                self.install(&ctx, Kind::Fidoo);
             }
             let Some((shot, frames)) = &mut self.shot else { return };
             if *frames == shot.frame {
@@ -980,7 +999,7 @@ impl App {
         work.draft.base().fidoo.is_some_and(|f| f.is_outdated())
             && self.settings.later != Some(own_date())
             && self.device.install.is_none()
-            && Kind::Fidoo.image().is_some()
+            && self.has_firmware()
     }
 
     /// Why there is no link, or that there is a newer firmware. Stands above the pages.
@@ -1287,6 +1306,7 @@ impl App {
 
     pub fn draw(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        self.listen_to_loader(&ctx);
         self.listen_to_worker(&ctx);
         self.watch_keys(&ctx);
         self.contents(ui, &ctx);
@@ -1345,7 +1365,7 @@ impl App {
             Page::Macros => self.macros.is_listening(),
             _ => false,
         };
-        if !typing && !catching && let Some(n) = digit(ctx) {
+        if !typing && !catching && self.device.install.is_none() && let Some(n) = digit(ctx) {
             self.put_on(&mut work, Which::Mine(n));
         }
         self.work = Some(work);

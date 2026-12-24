@@ -1,6 +1,6 @@
 //! Clicks through the real window code with the keyboard made of memory.
 
-use crate::app::{App, Link, Page};
+use crate::app::{App, Link, Page, start};
 use crate::board::{Board, Model};
 use crate::draft::{Light, Place, Spot};
 use crate::keycodes::{ALT, Action, CTRL, Codec, RIGHT, SHIFT};
@@ -272,7 +272,7 @@ fn a_deleted_drawing_leaves_the_keys() {
     let work = app(&w).work().unwrap();
     assert_eq!((work.drawing(0), work.draft.light()), (None, before));
     assert_eq!(Some(app(&w).light.keys(work)), before);
-    assert!(store.drawings("qk75").iter().all(Option::is_none));
+    wait(&mut w, |_| store.drawings("qk75").iter().all(Option::is_none));
 }
 
 const FIDOO: Example = Example { model: Model::Qk61V2, fidoo: true };
@@ -362,6 +362,30 @@ fn firmware_that_cannot_talk_through_the_dongle_is_offered_the_newer_one() {
     assert!(w.query_by_label(offer).is_some());
 }
 
+#[test]
+fn a_newer_firmware_is_offered_on_every_page_until_the_user_says_later() {
+    let (mut w, store) = open_with(FIDOO, "ui-news");
+    let news = "Для клавиатуры есть новая прошивка Fidoo";
+    assert!(w.query_by_label(news).is_none());
+    let old = |w: &mut Window| {
+        let work = w.state_mut().as_mut().unwrap().work_mut();
+        let mut fidoo = work.draft.base().fidoo.unwrap();
+        fidoo.build = [26, 12, 20];
+        work.draft.refresh(fidoo);
+        settle(w);
+    };
+    old(&mut w);
+    assert!(w.query_by_label(news).is_some());
+    click(&mut w, "Обновить");
+    wait(&mut w, |a| matches!(stage(a), Some(Stage::Opening { .. })));
+    click(&mut w, "Отмена");
+    wait(&mut w, |a| a.device.install.is_none());
+    old(&mut w);
+    click(&mut w, "Позже");
+    assert!(w.query_by_label(news).is_none());
+    assert_eq!(store.settings().later, Some(crate::firmware::own_date()));
+}
+
 fn stage(a: &App) -> Option<&Stage> {
     a.device.install.as_ref().map(|j| &j.stage)
 }
@@ -370,6 +394,12 @@ fn stage(a: &App) -> Option<&Stage> {
 fn device_page(w: &mut Window) {
     w.set_size(eframe::egui::vec2(1160.0, 1500.0));
     w.state_mut().as_mut().unwrap().go(Page::Device);
+    settle(w);
+}
+
+/// The same switch stands above both firmwares.
+fn say_it_is_a_v2(w: &mut Window) {
+    w.get_all_by_label("У меня именно QK61 V2").next().unwrap().click();
     settle(w);
 }
 
@@ -389,8 +419,7 @@ fn one_click_installs_the_firmware_and_brings_everything_back() {
     device_page(&mut w);
     click(&mut w, "Установить прошивку Fidoo");
     assert_eq!(stage(app(&w)), None, "first the user says which keyboard it is");
-    w.get_all_by_label("У меня именно QK61 V2").next().unwrap().click();
-    settle(&mut w);
+    say_it_is_a_v2(&mut w);
     click(&mut w, "Установить прошивку Fidoo");
     wait(&mut w, |a| matches!(stage(a), Some(Stage::Opening { .. })));
     assert_eq!(store.backups("qk61-v2").len(), copies + 1);
@@ -418,9 +447,54 @@ fn the_firmware_can_be_left_alone_until_the_loader_opens() {
     wait(&mut w, |a| a.device.install.is_none());
     assert_eq!((store.settings().flashing, app(&w).link), (None, Link::Cable));
     // The loader that has not been waited for any more does nothing.
-    std::thread::sleep(Duration::from_millis(400));
+    std::thread::sleep(Duration::from_millis(2100));
     settle(&mut w);
     assert!(app(&w).device.install.is_none() && app(&w).work().unwrap().draft.base().fidoo.is_some());
+}
+
+/// The example is unplugged and plugged in again, with this firmware and everything else as new.
+fn replug(w: &mut Window, store: &Store, fidoo: bool) {
+    let example = Example { model: Model::Qk61V2, fidoo };
+    let worker = start(&w.ctx, Some(example), store);
+    w.state_mut().as_mut().unwrap().worker = worker;
+}
+
+#[test]
+fn a_keyboard_that_is_read_again_before_the_flashing_gets_the_newer_keymap_back() {
+    let (mut w, store) = open(Model::Qk61V2, "ui-again");
+    let caps = |w: &Window| app(w).work().unwrap().draft.base().get(cell(0, CAPS));
+    w.state_mut().as_mut().unwrap().work_mut().draft.set(&[(cell(0, CAPS), 0x29)]);
+    settle(&mut w);
+    click(&mut w, "Записать в клавиатуру");
+    click(&mut w, "Записать");
+    wait(&mut w, |a| a.work().unwrap().draft.waiting() == 0);
+    device_page(&mut w);
+    say_it_is_a_v2(&mut w);
+    click(&mut w, "Установить прошивку Fidoo");
+    wait(&mut w, |a| matches!(stage(a), Some(Stage::Opening { .. })));
+    let copy = store.settings().flashing.unwrap().copy;
+    // Somebody plugs the cable in without Esc, and the keymap has been changed in another program.
+    replug(&mut w, &store, false);
+    wait(&mut w, |a| a.work().unwrap().draft.base().get(cell(0, CAPS)) == Some(0x39));
+    assert!(matches!(stage(app(&w)), Some(Stage::Opening { .. })) && w.query_by_label("Вернуть").is_none());
+    assert_ne!(store.settings().flashing.unwrap().copy, copy);
+    wait(&mut w, |a| stage(a) == Some(&Stage::Done));
+    assert_eq!(caps(&w), Some(0x39));
+}
+
+#[test]
+fn a_keyboard_that_comes_back_with_its_old_firmware_is_not_called_done() {
+    let (mut w, store) = open(Model::Qk61V2, "ui-refused");
+    device_page(&mut w);
+    say_it_is_a_v2(&mut w);
+    click(&mut w, "Установить прошивку Fidoo");
+    wait(&mut w, |a| stage(a) == Some(&Stage::Writing));
+    w.state_mut().as_mut().unwrap().device.install.as_mut().unwrap().turn(Stage::Returning);
+    replug(&mut w, &store, false);
+    wait(&mut w, |a| matches!(stage(a), Some(Stage::Failed(_))));
+    click(&mut w, "Ещё раз");
+    assert!(matches!(stage(app(&w)), Some(Stage::Opening { .. })));
+    wait(&mut w, |a| stage(a) == Some(&Stage::Done));
 }
 
 #[test]

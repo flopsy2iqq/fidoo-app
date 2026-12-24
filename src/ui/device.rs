@@ -268,7 +268,7 @@ impl App {
                 });
             }
         }
-        if Kind::Fidoo.image().is_none() && self.demo.is_none() {
+        if !self.has_firmware() {
             muted(ui, tr(
                 "Прошивка прилагается к готовым файлам программы. Эта собрана из исходников, поэтому ставить ей нечего.",
                 "The firmware comes with the published files of the app. This one was built from source, so it has nothing to install.",
@@ -327,6 +327,15 @@ impl App {
         let key = |ui: &mut Ui| if kind == Kind::Fidoo { primary(ui, text) } else { quiet(ui, text) };
         if ui.add_enabled_ui(ready, key).inner.clicked() {
             self.install(ui.ctx(), kind);
+        }
+        if ready && !self.link.works() {
+            // Possible all the same, because a keyboard whose firmware does not start can only be helped this way.
+            let from = short(&work.draft.base().date);
+            muted(ui, if is_russian() {
+                format!("Сейчас клавиатуру не прочитать, поэтому после прошивки вернётся раскладка от {from}. Если с тех пор вы меняли её в другой программе, сначала подключите кабель.")
+            } else {
+                format!("The keyboard cannot be read now, so the keymap of {from} comes back after flashing. If you have changed it in another program since then, plug the cable in first.")
+            });
         }
     }
 }

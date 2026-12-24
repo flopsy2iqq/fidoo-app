@@ -51,6 +51,7 @@ fn main() -> eframe::Result {
         effect: after("--effect").and_then(|n| n.parse().ok()),
         lamp: after("--lamp").and_then(|n| n.parse().ok()),
         paint: args.iter().any(|a| a == "--paint"),
+        install: args.iter().any(|a| a == "--install"),
         // By frame 110 every movement at the start is over.
         frame: after("--frame").and_then(|n| n.parse().ok()).unwrap_or(110),
     });

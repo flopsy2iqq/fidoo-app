@@ -2,7 +2,6 @@
 //! restarts the keyboard by itself.
 
 use crate::i18n::tr;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -19,11 +18,11 @@ pub enum Step {
 
 /// Waits until the loader opens, unless told to stop, and puts the file there.
 pub fn install(file: &Path, stop: &AtomicBool, tell: impl Fn(Step)) {
-    while !system::is_here() {
-        if stop.load(Relaxed) {
-            return;
-        }
+    while !stop.load(Relaxed) && !system::is_here() {
         std::thread::sleep(Duration::from_millis(200));
+    }
+    if stop.load(Relaxed) {
+        return;
     }
     tell(Step::Open);
     tell(match put(file) {
@@ -34,11 +33,12 @@ pub fn install(file: &Path, stop: &AtomicBool, tell: impl Fn(Step)) {
 
 /// The same for a keyboard that is only an example.
 pub fn pretend(stop: &AtomicBool, tell: impl Fn(Step)) {
-    let wait = |ms| std::thread::sleep(Duration::from_millis(if cfg!(test) { ms / 20 } else { ms }));
-    wait(6000);
+    // Tests need some time for the step before the loader opens, but not for the writing.
+    let (opening, writing) = if cfg!(test) { (2000, 300) } else { (6000, 6000) };
+    std::thread::sleep(Duration::from_millis(opening));
     if !stop.load(Relaxed) {
         tell(Step::Open);
-        wait(6000);
+        std::thread::sleep(Duration::from_millis(writing));
         tell(Step::Closed);
     }
 }
@@ -64,11 +64,6 @@ fn within<T>(time: Duration, mut ask: impl FnMut() -> Option<T>) -> Option<T> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-}
-
-fn copy_into(dir: &Path, file: &Path) -> io::Result<PathBuf> {
-    let to = dir.join(file.file_name().unwrap_or_default());
-    std::fs::copy(file, &to).map(|_| to)
 }
 
 fn no_drive() -> String {
@@ -133,7 +128,7 @@ mod system {
 
     pub fn copy(file: &Path) -> Result<(), String> {
         let drive = within(Duration::from_secs(60), drive).ok_or_else(no_drive)?;
-        copy_into(&drive, file).map(drop).map_err(|e| e.to_string())
+        std::fs::copy(file, drive.join(file.file_name().unwrap_or_default())).map(drop).map_err(|e| e.to_string())
     }
 }
 
@@ -141,6 +136,7 @@ mod system {
 mod system {
     use super::*;
     use std::ffi::OsString;
+    use std::fs::File;
     use std::os::unix::ffi::OsStringExt;
     use std::process::Command;
 
@@ -194,8 +190,13 @@ mod system {
     pub fn copy_to(device: &Path, file: &Path) -> Result<(), String> {
         // The node of the device appears a moment after the device.
         if let Some(dir) = within(Duration::from_secs(6), || mount(device)) {
-            let copied = copy_into(&dir, file).and_then(|to| std::fs::File::open(to)?.sync_all());
-            return copied.map_err(|e| e.to_string());
+            let copy = || {
+                let mut to = File::create(dir.join(file.file_name().unwrap_or_default()))?;
+                std::io::copy(&mut File::open(file)?, &mut to)?;
+                // The loader waits for the last byte, and the system would take its time.
+                to.sync_all()
+            };
+            return copy().map_err(|e| e.to_string());
         }
         // Systems without udisks, with a password then.
         const SCRIPT: &str = r#"d=$(mktemp -d) && mount -t vfat "$1" "$d" && cp "$2" "$d/" && sync; r=$?; umount "$d"; rmdir "$d"; exit $r"#;

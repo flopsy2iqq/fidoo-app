@@ -94,6 +94,6 @@ The tests of the app and of the firmware use this example as well.
 ### Setting the lamps
 
 - **Windows** opens keyboards for itself only, but its driver sets the lamps for anybody: open the keyboard interface without any access rights and send `IOCTL_KEYBOARD_SET_INDICATORS`. The state of the locks does not change by this.
-- **Linux** takes an output report through `hidraw`. Report number 0 belongs to interface 0, and number 6 to the keyboard on interface 2.
+- **Linux** takes an output report through `hidraw`. Its number comes from the descriptor of the interface: the keyboard on interface 0 has reports without numbers, and the one on interface 2 has number 6.
 
 The dongle shows up as two keyboards. The system lights the lamps of both, so the app does the same.

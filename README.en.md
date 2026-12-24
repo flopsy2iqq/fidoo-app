@@ -37,7 +37,9 @@ No keyboard at hand? Any model can be opened as an example from the first screen
 
 **Copies.** Save a keymap or a whole preset to a file, share it, or bring an old one back.
 
-**Firmware.** For the QK61 V2 the app downloads the Fidoo firmware or the factory's, checks its checksum and shows how to install it.
+**Firmware.** For the QK61 V2 the app downloads the Fidoo firmware or the factory's, checks its checksum, installs it and puts the keymap and lighting back.
+
+![Installing the firmware](docs/install.en.png)
 
 ## Your keymap is safe
 
@@ -62,7 +64,7 @@ The factory firmware has its limits, so the QK61 V2 has one of ours:
 | Battery level on the computer | no | in percent |
 | Sleep time | fixed | from a minute to never |
 
-**It is still a trial build:** so far it has run on one real QK61 V2. It leaves the keyboard's loader alone, so the factory firmware goes back in the same way. With Esc held down the loader opens even if the firmware does not start.
+**It is still a trial build:** so far it has run on two real QK61 V2. It leaves the keyboard's loader alone, so the factory firmware goes back in the same way. With Esc held down the loader opens even if the firmware does not start.
 
 There are two factory versions to go back to:
 
@@ -71,7 +73,11 @@ There are two factory versions to go back to:
 
 The Keyboard page shows which one you have.
 
-Install it from the Keyboard page. Flashing may erase the keymap, so the app first saves a copy of it and only then shows the steps. When the keyboard is back, the app offers to restore the keymap and macros and brings the lighting back by itself.
+One button on the Keyboard page installs it, the same way on Windows and on Linux:
+
+1. The app downloads the file and checks it, then saves a copy of the keymap, macros and lighting.
+2. You hold Esc on the keyboard. Its loader opens in no other way, so the app cannot do this for you. A keyboard with the Fidoo firmware restarts by itself. With the factory firmware you unplug the cable and plug it in again while holding Esc.
+3. The app writes the firmware and puts the keymap, macros, lighting, drawings and sleep times back.
 
 The source and the checks are described in [firmware](firmware/README.md). There is no such firmware for the QK75 and the QK61 V1 yet.
 
@@ -88,10 +94,10 @@ chmod +x fidoo-app-linux-x64
 ./fidoo-app-linux-x64
 ```
 
-To let the app open the keyboard without root, add a udev rule once and plug the keyboard in again:
+Linux keeps programs away from the keyboard and the dongle until a udev rule lets them in. The app notices this and shows a button, "Allow access": the system asks for your password, and everything works at once. This command does the same, and it is needed only once:
 
 ```sh
-printf 'KERNEL=="hidraw*", ATTRS{idVendor}=="36b0", TAG+="uaccess"\nKERNEL=="hidraw*", ATTRS{idVendor}=="28e9", ATTRS{idProduct}=="3008", TAG+="uaccess"\n' | sudo tee /etc/udev/rules.d/60-fidoo.rules && sudo udevadm control --reload
+printf 'KERNEL=="hidraw*", ATTRS{idVendor}=="36b0", TAG+="uaccess"\nKERNEL=="hidraw*", ATTRS{idVendor}=="28e9", ATTRS{idProduct}=="3008", TAG+="uaccess"\n' | sudo tee /etc/udev/rules.d/60-fidoo.rules && sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw
 ```
 
 ## Where files are kept
@@ -100,7 +106,7 @@ Copies and drafts are in `%APPDATA%\fidoo-app` on Windows and `~/.local/share/fi
 
 ## What has been tested
 
-The models, keycodes and modes come from CIDOO's official VIA files. Reading, writing, copies and bringing the keymap back after flashing are checked automatically against a keyboard made of memory. Every build opens the Linux window on a virtual screen and compares it with a picture from this file. On a real QK61 V2, reading and writing the keymap, all modes of the keys and the indicator, replacing the factory firmware 0.0.6 with Fidoo and going back to it, and bringing the keymap, macros and lighting back from the copy have been tested. Drawings, lighting and the keymap survive a restart there. Over the dongle everything was read from it and compared with the copy, a key and a light were written, and it answered 200 questions out of 200. There was no real QK61 V1 or QK75 at hand: if something behaves oddly, tell us in [Issues](https://github.com/flopsy2iqq/fidoo-app/issues).
+The models, keycodes and modes come from CIDOO's official VIA files. Reading, writing, copies and bringing the keymap back after flashing are checked automatically against a keyboard made of memory. Every build opens the Linux window on a virtual screen and compares it with a picture from this file. For the checks the Linux kernel itself makes a dongle and the drive of the loader: the app reads a whole keyboard through this dongle, and the firmware file reaches the drive complete. On a real QK61 V2, reading and writing the keymap, all modes of the keys and the indicator, replacing the factory firmware 0.0.6 with Fidoo and going back to it, and bringing the keymap, macros and lighting back from the copy have been tested. Drawings, lighting and the keymap survive a restart there. Over the dongle everything was read from it and compared with the copy, a key and a light were written, and it answered 200 questions out of 200. There was no real QK61 V1 or QK75 at hand: if something behaves oddly, tell us in [Issues](https://github.com/flopsy2iqq/fidoo-app/issues).
 
 ## Build it yourself
 
