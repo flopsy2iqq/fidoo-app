@@ -118,7 +118,7 @@ cargo build --release
 
 ## Поддержать
 
-Программа бесплатная. Поддержать автора, [flopsy2iqq](https://github.com/flopsy2iqq), можно на [Ko-fi](https://ko-fi.com/flopsy2iq).
+Программа бесплатная. Поддержать автора, [flopsy2iqq](https://github.com/flopsy2iqq), можно на [Ko-fi](https://ko-fi.com/flopsy2iq) или [Patreon](https://www.patreon.com/c/flopsy2iq).
 
 ## Лицензия
 

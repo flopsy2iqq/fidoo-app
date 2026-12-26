@@ -118,7 +118,7 @@ Needs Rust 1.95 or newer and a C compiler. `cargo test` checks the app against a
 
 ## Support
 
-The app is free. You can support its author, [flopsy2iqq](https://github.com/flopsy2iqq), on [Ko-fi](https://ko-fi.com/flopsy2iq).
+The app is free. You can support its author, [flopsy2iqq](https://github.com/flopsy2iqq), on [Ko-fi](https://ko-fi.com/flopsy2iq) or [Patreon](https://www.patreon.com/c/flopsy2iq).
 
 ## Licence
 
