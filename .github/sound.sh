@@ -33,7 +33,7 @@ pipewire)
         sleep 1
         pw-cat --version
         pw-cat --help | grep -i raw || echo "pw-cat has no --raw"
-        pw-play --format s16 --rate 48000 --channels 1 tone.raw & sleep 1
+        pw-play --raw --format s16 --rate 48000 --channels 1 tone.raw & sleep 1
         "$program" sound::linux::pipewire_can_be_heard --ignored --nocapture
     '
     ;;

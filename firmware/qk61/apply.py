@@ -95,7 +95,7 @@ CHANGES = {
     f"{KEYBOARD}/rules.mk": [
         (
             None,
-            f"\n# Fidoo\nRGB_MATRIX_CUSTOM_KB = yes\nEXTRAFLAGS += {SMALLER} -DCRT1_AREAS_NUMBER=1\nSRC += fidoo.c small.S\n"
+            f"\n# Fidoo\nMAGIC_ENABLE = no\nRGB_MATRIX_CUSTOM_KB = yes\nEXTRAFLAGS += {SMALLER} -DCRT1_AREAS_NUMBER=1\nSRC += fidoo.c small.S\n"
             + "".join(f"SRC += light/{n}.c\n" for n in ENGINE),
             1,
         ),

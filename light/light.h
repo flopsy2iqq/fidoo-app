@@ -79,7 +79,7 @@ typedef struct {
     uint32_t pressed; /* `now` of the last key press */
     uint8_t key;      /* the last pressed key or LIGHT_NO_KEY */
     uint8_t busy;     /* how fast the user types, falls by itself */
-    int32_t n[8];     /* every mode decides for itself what these four hold */
+    int32_t n[8];     /* every mode decides for itself what these hold */
     uint8_t cells[LIGHT_CELLS], tints[LIGHT_CELLS];
     light_dot dots[LIGHT_DOTS];
     uint8_t touch[LIGHT_CELLS]; /* 255 when a key goes down, then it falls to 0 within a second */
