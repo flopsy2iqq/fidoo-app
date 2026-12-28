@@ -172,14 +172,24 @@ fn the_snake_goes_where_it_is_told() {
             let rows: HashSet<_> = along.iter().flat_map(|c| round.rows(c, 0, 15)).collect();
             assert_eq!(rows.len(), 1, "to the right it stays in its row: {rows:?}");
             round.press('s');
-            let down: Vec<_> = round.frames(1.2).iter().flat_map(|c| round.rows(c, 0, 15)).collect();
-            let mut path = down.clone();
-            path.dedup();
+            // In a column of five rows a longer way would end in its own tail.
+            let down: Vec<_> = round.frames(0.6).iter().flat_map(|c| round.rows(c, 0, 15)).collect();
             let all = round.grid.rows;
             // The top row of the QK75 has gaps, where nothing can be seen.
-            let far = |w: &[u8]| (w[1] + all - w[0]) % all;
             let most = if model == Model::Qk75 { 2 } else { 1 };
-            assert!(path.len() > 4 && path.windows(2).all(|w| (1..=most).contains(&far(w))), "down and round: {path:?}");
+            let runs = |mut path: Vec<u8>, step: fn(u8, u8, u8) -> u8| {
+                path.dedup();
+                path.len() > 2 && path.windows(2).all(|w| (1..=most).contains(&step(w[0], w[1], all)))
+            };
+            assert!(runs(down.clone(), |a, b, all| (b + all - a) % all), "down and round: {down:?}");
+
+            // Two quick turns lead back.
+            for letter in ['a', 'w'] {
+                round.press(letter);
+                round.frames(0.03);
+            }
+            let up: Vec<_> = round.frames(0.5).iter().flat_map(|c| round.rows(c, 0, 15)).collect();
+            assert!(runs(up.clone(), |a, b, all| (a + all - b) % all), "up and round: {up:?}");
         }
     }
 }

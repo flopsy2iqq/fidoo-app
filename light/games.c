@@ -14,6 +14,7 @@ static void steer(light_state *s, spot k, int i) {
     if (row || way & ~3) return;
     s->n[6] = way;
     s->n[7] = s->now | 1;
+    s->next = s->t; /* the next step comes at once, so two quick turns are two turns */
 }
 /* Nine seconds after the last press the game goes on by itself. */
 static bool steered(const light_state *s) { return s->n[7] && s->now + 1 - s->n[7] < 9000; }
