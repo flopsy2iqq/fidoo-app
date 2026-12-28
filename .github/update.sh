@@ -12,6 +12,8 @@ case "$(uname)" in
   Linux) end= name=fidoo-app-linux-x64 ;;
   *) end=.exe name=fidoo-app-windows-x64.exe ;;
 esac
+# Without the debug information the files are about as large as those of a release.
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=debuginfo
 export FIDOO_PAGE=http://127.0.0.1:8123 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/update}"
 
 git archive HEAD | (mkdir "$work/source" && tar -xf - -C "$work/source")
@@ -37,13 +39,16 @@ for n in 1 2 3 4 5 6 7 8 9 10; do
   sleep 1
 done
 app="$work/app/my fidoo$end"
-is() { found=$("$app" "$1"); echo "$1: $found"; [ "$found" = "$2" ]; }
+is() { found=$("$app" "$1") || true; echo "$1: $found"; [ "$found" = "$2" ]; }
 
 is --version "$own"
 # With another checksum nothing may change.
 cp page/SHA256SUMS.txt right.txt
 sed "s/^......../00000000/" right.txt > page/SHA256SUMS.txt
-if "$app" --update; then echo "a wrong checksum went through"; exit 1; fi
+if LANG=C "$app" --update > refused.txt; then echo "a wrong checksum went through"; exit 1; fi
+cat refused.txt
+# It has to be the checksum that stopped it, and not anything else.
+grep -q "damaged\|с ошибкой" refused.txt
 is --version "$own"
 cp right.txt page/SHA256SUMS.txt
 is --update "updated to 9.9.9"
