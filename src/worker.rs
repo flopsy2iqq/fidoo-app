@@ -521,7 +521,7 @@ impl Session {
         std::mem::take(&mut self.due).into_iter().try_for_each(|ch| self.via.save_light(ch))
     }
 
-    /// Puts back what was left behind when the app or the cable was gone in the middle of a game.
+    /// Puts back what was left behind when the app or the cable was gone in the middle.
     fn tidy(&mut self) -> Result<()> {
         let note = self.store.borrowed(self.board.id);
         // Every question through the dongle takes a while.
@@ -916,7 +916,7 @@ mod tests {
         assert_eq!((second.picture(0).len(), second.picture(5).len(), second.picture(6).len()), (196, 0, 0));
     }
 
-    /// How many frames of a game a real keyboard on the cable could show in a second. It only asks, and an answer takes
+    /// How many frames a real keyboard on the cable could show in a second. It only asks, and an answer takes
     /// as long as the news of a change does.
     #[test]
     #[ignore]
@@ -1002,7 +1002,7 @@ mod tests {
         assert_eq!(demo.memory.lock().unwrap().pictures, all);
     }
 
-    /// The app has crashed or the cable was pulled in the middle of a game.
+    /// The app has crashed or the cable was pulled while it played.
     #[test]
     fn what_was_left_behind_is_cleaned_up_the_next_time() {
         let (mut s, demo) = playing("live-crash");

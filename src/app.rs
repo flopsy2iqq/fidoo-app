@@ -243,8 +243,6 @@ pub struct Shot {
     pub lamp: Option<u8>,
     /// Opens a drawing for painting.
     pub paint: bool,
-    /// Starts the game of the chosen light.
-    pub play: bool,
     /// Installs the Fidoo firmware into the example.
     pub install: bool,
     /// Which frame to save, to look at a movement halfway.
@@ -791,11 +789,8 @@ impl App {
                 self.asking = shot.ask;
             }
             if *frames == 6 && let Some(mut w) = self.work.take() {
-                let (effect, lamp, paint, play) = (shot.effect, shot.lamp, shot.paint, shot.play);
+                let (effect, lamp, paint) = (shot.effect, shot.lamp, shot.paint);
                 self.show_off(&mut w, effect, lamp, paint);
-                if play {
-                    self.play_for_a_picture(&w);
-                }
                 if self.page == Page::Presets {
                     self.example_presets(&mut w);
                 }
@@ -1395,7 +1390,6 @@ impl App {
         self.listen_to_loader(&ctx);
         self.listen_to_worker(&ctx);
         self.watch_keys(&ctx);
-        self.steer(&ctx);
         self.contents(ui, &ctx);
         window::edges(ui);
         // Half a firmware is none, and the loader would have to be opened once more.

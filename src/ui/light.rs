@@ -3,7 +3,6 @@
 use super::easel::Easel;
 use super::keyboard::{self, Hand, Look, Scene};
 use super::motion::{ease, progress};
-use super::play::Live;
 use super::theme::*;
 use crate::app::{App, Page, Work};
 use crate::board::{FxGroup, Model};
@@ -12,6 +11,7 @@ use crate::drawing::{Drawing, SLOTS, Start};
 use crate::effects::{self, LampKind};
 use crate::engine::{Facts, LAMP_MODES, LAMPS, MODES, NONE, Rgb, glyphs};
 use crate::i18n::tr;
+use crate::sound::Listener;
 use crate::stage::{Act, LampAct, Source};
 use crate::via::channel;
 use crate::worker::Order;
@@ -56,8 +56,8 @@ pub struct LightPage {
     /// Which of the indicator's own colours the strips change.
     own: usize,
     pub easel: Option<Easel>,
-    /// A light that the app plays itself instead of the mode, and whether the keyboard shows it too.
-    pub live: Option<Live>,
+    /// The equaliser that hears the computer instead of the mode, and whether the keyboard shows it too.
+    pub live: Option<Listener>,
     pub on_air: bool,
 }
 
@@ -175,8 +175,7 @@ impl App {
         let value = seen(light.brightness, FULL);
         act.play(work, &facts, light, value, seconds, page.passed, typist);
         let mut colours = act.colours.clone();
-        let passed = page.passed;
-        if let Some(live) = self.live_colours(light, passed) {
+        if let Some(live) = self.live_colours() {
             colours = live.into_iter().map(|c| c.map(|v| (v as f32 * value) as u8)).collect();
         }
         let page = &mut self.light;
@@ -656,7 +655,6 @@ impl App {
             let mut light = before;
             match Source::of(light.effect) {
                 Source::Factory(n) => sliders(ui, &mut light, FULL, 255, work.board.effect(n).uses_colour()),
-                Source::Mode(_) if self.game_panel(ui, work) => {}
                 Source::Mode(n) => {
                     self.live_controls(ui, work, light);
                     sliders(ui, &mut light, FULL, 255, MODES[n as usize].colour.is_some());

@@ -91,6 +91,153 @@ fn every_mode_lights_up_and_never_stops() {
     }
 }
 
+/// A game on a keyboard, and the keys of the letters W, A, S and D.
+struct Round {
+    board: Board,
+    grid: Grid,
+    player: Player,
+}
+
+const STEP: u16 = 10;
+
+impl Round {
+    fn new(model: Model, id: &str, seed: u32) -> Round {
+        let board = Board::new(model);
+        let mode = MODES.iter().position(|m| m.id == id).unwrap() as u8;
+        Round { grid: Grid::new(&board), board, player: Player::new(mode, seed) }
+    }
+
+    fn key(&self, letter: char) -> usize {
+        let layer = &crate::keycodes::default_layers(&self.board)[0];
+        let code = 0x04 + letter as u16 - 'a' as u16;
+        self.board.keys.iter().position(|k| layer[self.board.cell(k)] == code).unwrap()
+    }
+
+    fn press(&mut self, letter: char) {
+        let key = self.key(letter);
+        self.player.press(&self.grid, key as u8);
+    }
+
+    fn frame(&mut self) -> Vec<Rgb> {
+        // At this speed the time of the modes is the time on the clock.
+        self.player.frame(&self.grid, &facts(), Look { hue: 0, sat: 0, val: 255, speed: 112 }, STEP, None)
+    }
+
+    fn frames(&mut self, seconds: f32) -> Vec<Vec<Rgb>> {
+        (0..(seconds * 1000.0) as u32 / STEP as u32).map(|_| self.frame()).collect()
+    }
+
+    /// The rows in which a key is as bright as can be: a head, a racket, a car.
+    fn rows(&self, colours: &[Rgb], from: u8, to: u8) -> Vec<u8> {
+        let spots = self.grid.spots.iter().zip(colours);
+        spots.filter(|(s, c)| **c == [255; 3] && s.from >= from && s.to <= to).map(|(s, _)| s.row).collect()
+    }
+}
+
+#[test]
+fn games_listen_to_w_a_s_d_and_to_nothing_else() {
+    for model in Board::all() {
+        for id in ["snake", "pong", "blocks", "chase", "highway"] {
+            let play = |key: Option<usize>| {
+                let mut round = Round::new(model, id, 7);
+                round.frames(1.0);
+                if let Some(key) = key {
+                    round.player.press(&round.grid, key as u8);
+                }
+                round.frames(6.0)
+            };
+            let alone = play(None);
+            let round = Round::new(model, id, 7);
+            let steering = ['w', 'a', 's', 'd'].map(|l| round.key(l));
+            let changes = |key: &usize| play(Some(*key)) != alone;
+            assert!(steering.iter().any(changes), "{id} does not listen");
+            let others = (0..round.grid.spots.len()).filter(|k| !steering.contains(k));
+            assert_eq!(others.filter(changes).count(), 0, "{id} listens to other keys");
+        }
+    }
+}
+
+#[test]
+fn the_snake_goes_where_it_is_told() {
+    for (n, model) in Board::all().into_iter().enumerate() {
+        for seed in 0..20 {
+            let mut round = Round::new(model, "snake", 100 * n as u32 + seed);
+            round.frames(0.5);
+            // It cannot turn round on the spot, so first it goes up or down.
+            round.press('w');
+            round.frames(0.4);
+            round.press('d');
+            round.frames(0.4);
+            let along = round.frames(3.0);
+            let rows: HashSet<_> = along.iter().flat_map(|c| round.rows(c, 0, 15)).collect();
+            assert_eq!(rows.len(), 1, "to the right it stays in its row: {rows:?}");
+            round.press('s');
+            let down: Vec<_> = round.frames(1.2).iter().flat_map(|c| round.rows(c, 0, 15)).collect();
+            let mut path = down.clone();
+            path.dedup();
+            let all = round.grid.rows;
+            // The top row of the QK75 has gaps, where nothing can be seen.
+            let far = |w: &[u8]| (w[1] + all - w[0]) % all;
+            let most = if model == Model::Qk75 { 2 } else { 1 };
+            assert!(path.len() > 4 && path.windows(2).all(|w| (1..=most).contains(&far(w))), "down and round: {path:?}");
+        }
+    }
+}
+
+#[test]
+fn a_game_goes_on_by_itself_when_nobody_steers() {
+    for seed in 1..20 {
+        let mut round = Round::new(Model::Qk61V2, "snake", seed);
+        round.frames(0.5);
+        round.press('w');
+        round.frames(0.4);
+        round.press('d');
+        round.frames(0.4);
+        let rows = |r: &mut Round, seconds| -> HashSet<u8> {
+            let frames = r.frames(seconds);
+            frames.iter().flat_map(|c| r.rows(c, 0, 15)).collect()
+        };
+        assert_eq!(rows(&mut round, 8.0).len(), 1);
+        assert!(rows(&mut round, 20.0).len() > 2, "it looks for food again");
+    }
+}
+
+#[test]
+fn w_and_s_move_the_racket_on_the_left() {
+    for model in Board::all() {
+        let mut round = Round::new(model, "pong", 3);
+        round.frames(0.2);
+        for (letter, row) in [('w', 0), ('s', round.grid.rows - 1), ('w', 0)] {
+            for _ in 0..5 {
+                round.press(letter);
+                round.frames(0.05);
+            }
+            // The other one may be anywhere.
+            let colours = round.frame();
+            assert!(round.rows(&colours, 0, 2).contains(&row), "{letter}: {:?}", round.rows(&colours, 0, 2));
+        }
+    }
+}
+
+#[test]
+fn only_somebody_who_steers_can_crash() {
+    for model in Board::all() {
+        let red = |c: &Vec<Rgb>| c.iter().all(|c| *c == c_of(c) && c[0] > 100);
+        let mut round = Round::new(model, "highway", 5);
+        assert!(!round.frames(60.0).iter().any(red));
+        let crashes = (0..30).any(|n| {
+            round.press(if n % 2 == 0 { 'w' } else { 's' });
+            round.frames(4.0).iter().any(red)
+        });
+        assert!(crashes);
+    }
+}
+
+/// The same colour with nothing but red.
+fn c_of(c: &Rgb) -> Rgb {
+    [c[0], 0, 0]
+}
+
 #[test]
 fn every_mode_of_the_indicator_lights_up() {
     for (n, mode) in (0..).zip(&LAMP_MODES) {

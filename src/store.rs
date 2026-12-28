@@ -33,8 +33,6 @@ pub struct Settings {
     pub offered: bool,
     /// The equaliser does not listen to the computer.
     pub deaf: bool,
-    /// The best results in the games by the id of the mode.
-    pub records: BTreeMap<String, u32>,
 }
 
 /// What the app has pushed aside in the keyboard to play a light itself. It is on the disk in case the app or the

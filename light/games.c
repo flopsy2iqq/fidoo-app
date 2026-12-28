@@ -7,21 +7,20 @@
 /* The ways as steps of the row, and one place further as steps of the column: right, down, left, up. */
 static const int8_t ways[5] = {0, 1, 0, -1, 0};
 
-/* A key went down in a game that can be steered. n[6]: the way, with 4 on top until the game has taken notice of it.
- * n[7]: when that was, 0 for never. */
+/* A key went down in a game that can be steered. n[6]: the way. n[7]: when that was, 0 for never. */
 static void steer(light_state *s, spot k, int i) {
     int row = k->row + 3 - s->board->rows, way = 4 - k->from;
     if (row < 0 && way == 2) row++, way++; /* W stands one row above S and right over A */
     if (row || way & ~3) return;
-    s->n[6] = way + 4;
+    s->n[6] = way;
     s->n[7] = s->now | 1;
 }
 /* Nine seconds after the last press the game goes on by itself. */
 static bool steered(const light_state *s) { return s->n[7] && s->now + 1 - s->n[7] < 9000; }
-/* The way that was pressed since the last call, or less than 0. */
+/* The way that was pressed since the last call, or 4, which leads nowhere. */
 static int pressed(light_state *s) {
-    int way = s->n[6] - 4;
-    if (way >= 0) s->n[6] = way;
+    int way = s->n[6];
+    s->n[6] = 4;
     return way;
 }
 
@@ -89,7 +88,7 @@ static void snake_food(light_state *s) {
     }
 }
 static void snake_step(light_state *s) {
-    int closest = 999, best = s->n[6] & 3, last = s->dots[0].life;
+    int closest = 999, best = s->n[6], last = s->dots[0].life;
     if (!s->n[2] || s->n[5]) {
         if (s->n[5] && --s->n[5]) return;
         light_fade(s->cells, 255);
@@ -141,13 +140,12 @@ const light_mode light_snake = {snake, snake_step, steer, 170};
  * n: the rackets, ticks until the ball comes, the side that missed. */
 static void pong_step(light_state *s) {
     light_dot *d    = &s->dots[0];
-    int        side = d->vx > 0, way = pressed(s), off, held;
+    int        side = d->vx > 0, off;
     if (s->fresh) {
         s->n[0] = s->n[1] = 32;
         s->n[2] = 1;
     }
-    if (way > 0 && way & 1) s->n[0] = most(least(s->n[0] + 32 - way * 16, 64), 0);
-    held = s->n[0];
+    s->n[0] = most(least(s->n[0] + ways[pressed(s)] * 16, 64), 0);
     if (s->n[2]) {
         if (--s->n[2]) return;
         d->x  = FINE(112);
@@ -162,9 +160,7 @@ static void pong_step(light_state *s) {
         d->y += d->vy;
     }
     off = WHOLE(d->y) - s->n[side];
-    s->n[side] += light_limit(off, 1);
-    s->n[!side] += light_limit(32 - s->n[!side], 1);
-    if (steered(s)) s->n[0] = held;
+    for (int n = steered(s); n < 2; n++) s->n[n] += light_limit(n == side ? off : 32 - s->n[n], 1);
     if (bare(d->x - FINE(112)) < FINE(100)) return;
     if (bare(off) < 16) {
         d->vx = side ? -d->vx - 5 : 5 - d->vx;
@@ -244,7 +240,7 @@ static void blocks_step(light_state *s) {
     }
     way = pressed(s);
     if (steered(s)) {
-        side = way > 0 && way & 1 ? 2 - way : 0;
+        side = ways[way];
         if (!way) {
             int shape = s->n[0] + 1;
             for (int n = 0; n < 7; n++) {
@@ -291,14 +287,14 @@ const light_mode light_blocks = {blocks, blocks_step, steer, 110};
 /* A round yellow fellow eats the dots, and two ghosts are after him.
  * cells: 1 where the dot is gone. n: his row, column and way, ticks of the flash. dots: row and column of the ghosts. */
 static void chase_step(light_state *s) {
-    int rows = s->board->rows, cols = s->board->cols, best = s->n[6] & 3, lowest = 999, left = 0;
+    int rows = s->board->rows, cols = s->board->cols, best = s->n[6], lowest = 999, left = 0;
     if (s->fresh) s->n[5] = 1;
     if (s->n[5]) {
         if (--s->n[5]) return;
         light_fade(s->cells, 1);
         s->n[0] = s->n[1] = 0;
         for (int n = 0; n < 2; n++) {
-            s->dots[n].x = n ? rows - 1 : rows / 2;
+            s->dots[n].x = rows - 1 - n;
             s->dots[n].y = cols - 1;
         }
     }
@@ -345,9 +341,9 @@ const light_mode light_chase = {chase, chase_step, steer, 210};
 /* A car on a night road steers clear of the others, or W and S steer it.
  * n: its height in 1/16, the lane it wants, ticks of the flash after a crash. dots: the others. */
 static void highway_step(light_state *s) {
-    int last = s->board->rows - 1, lane = s->fresh ? 2 : s->n[1], best = lane, way = pressed(s), room[8], want;
+    int last = s->board->rows - 1, lane = s->fresh ? 2 : s->n[1], best, room[8], want;
     if (s->n[2] && --s->n[2]) return;
-    if (way > 0 && way & 1) lane = most(least(lane + 2 - way, last), 0);
+    best = lane = most(least(lane + ways[pressed(s)], last), 0);
     for (int n = 0; n <= last; n++) room[n] = 300;
     for (int n = 0; n < 5; n++) {
         light_dot *d = &s->dots[n];

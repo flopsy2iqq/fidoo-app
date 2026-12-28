@@ -7,7 +7,6 @@ use crate::keycodes::{ALT, Action, CTRL, Codec, RIGHT, SHIFT};
 use crate::stage::Source;
 use crate::store::{Flashing, Store, now, temporary};
 use crate::ui::install::Stage;
-use crate::ui::play::Live;
 use crate::worker::Example;
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
@@ -816,79 +815,34 @@ fn press(w: &mut Window, key: Key) {
     }
 }
 
-fn is_playing(w: &Window) -> bool {
-    matches!(app(w).light.live, Some(Live::Game(_)))
-}
-
 #[test]
-fn a_game_takes_the_keys_and_gives_them_back() {
-    let (mut w, store) = open_with(FIDOO, "ui-game");
-    light_up(&mut w, "highway");
-    assert!(!app(&w).light.on_air);
-    click(&mut w, "Играть");
-    assert!(is_playing(&w) && app(&w).light.on_air);
-    assert!(w.query_by_label("Яркость").is_none(), "the panel belongs to the game");
-
-    // A digit switches presets otherwise, and a letter may stand on a button.
-    press(&mut w, Key::Num1);
-    press(&mut w, Key::D);
-    assert!(is_playing(&w));
-    // Somebody who never changes the lane does not get far.
-    for step in 0.. {
-        w.step();
-        if w.query_by_label("Ещё раз").is_some() {
-            break;
-        }
-        assert!(step < 2000);
+fn a_game_is_steered_with_the_keys_alone() {
+    let (mut w, _store) = open_with(FIDOO, "ui-game");
+    light_up(&mut w, "snake");
+    assert!(w.query_by_label_contains("поворачивают змейку").is_some());
+    assert!(w.query_by_label_contains("Программа для этого не нужна").is_some());
+    // The letters go to the game and to nothing else in the window.
+    for key in [Key::W, Key::A, Key::S, Key::D] {
+        press(&mut w, key);
     }
-    // The hand is still on the keys, and only after a moment they start the next round.
-    press(&mut w, Key::Space);
-    assert!(w.query_by_label("Ещё раз").is_some());
-    std::thread::sleep(Duration::from_millis(750));
-    press(&mut w, Key::Space);
-    settle(&mut w);
-    assert!(is_playing(&w) && w.query_by_label("Ещё раз").is_none());
+    let work = app(&w).work().unwrap();
+    assert!(work.presets.before.is_none() && !app(&w).light.on_air);
 
-    press(&mut w, Key::Escape);
+    // A firmware from before cannot do that yet.
+    let work = w.state_mut().as_mut().unwrap().work_mut();
+    let mut fidoo = work.draft.base().fidoo.unwrap();
+    fidoo.build = [26, 12, 25];
+    work.draft.refresh(fidoo);
     settle(&mut w);
-    assert!(!is_playing(&w) && !app(&w).light.on_air);
-    assert!(w.query_all_by_label("Яркость").next().is_some());
-    assert_eq!(app(&w).work().unwrap().draft.light().unwrap().effect, 141, "the mode is still the user's light");
-    drop(w);
-    assert!(store.settings().records.len() <= 1);
-}
-
-#[test]
-fn a_game_ends_when_the_user_goes_away() {
-    let (mut w, _store) = open_with(FIDOO, "ui-game-away");
-    for id in ["snake", "pong", "blocks", "chase", "highway"] {
-        light_up(&mut w, id);
-        click(&mut w, "Играть");
-        assert!(is_playing(&w), "{id}");
-        // Another light, and the next time another page.
-        light_up(&mut w, "aurora");
-        assert!(!is_playing(&w) && !app(&w).light.on_air, "{id}");
-        assert!(w.query_by_label("Играть").is_none());
-    }
-    light_up(&mut w, "pong");
-    click(&mut w, "Играть");
-    w.state_mut().as_mut().unwrap().go(Page::Keys);
-    settle(&mut w);
-    assert!(!is_playing(&w) && !app(&w).light.on_air);
-}
-
-#[test]
-fn without_the_fidoo_firmware_a_game_plays_on_the_screen() {
-    let (mut w, _store) = open(Model::Qk61V2, "ui-game-screen");
-    light_up(&mut w, "highway");
-    click(&mut w, "Играть");
-    assert!(is_playing(&w) && !app(&w).light.on_air);
+    assert!(w.query_by_label_contains("только на экране").is_some());
+    light_up(&mut w, "aurora");
+    assert!(w.query_by_label_contains("Играйте сами").is_none());
 }
 
 #[test]
 fn the_equaliser_listens_until_it_is_told_not_to() {
     let (mut w, store) = open_with(FIDOO, "ui-sound");
-    let listens = |w: &Window| matches!(app(w).light.live, Some(Live::Sound(_)));
+    let listens = |w: &Window| app(w).light.live.is_some();
     light_up(&mut w, "equaliser");
     assert!(listens(&w) && app(&w).light.on_air);
     // Music goes on while the user looks at something else.

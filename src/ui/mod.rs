@@ -5,9 +5,9 @@ pub mod install;
 pub mod keyboard;
 pub mod keys;
 pub mod light;
+pub mod live;
 pub mod macros;
 pub mod motion;
-pub mod play;
 pub mod presets;
 #[cfg(test)]
 mod tests;
