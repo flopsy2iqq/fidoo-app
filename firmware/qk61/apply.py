@@ -16,8 +16,8 @@ import sys
 KEYBOARD = "keyboards/qk61"
 ENGINE = "light kit text nature space motion scenes games typing lamp".split()
 
-# These switches make the program smaller by 400 bytes.
-SMALLER = "-fipa-pta -fno-tree-ch -fno-tree-loop-im -fno-inline-small-functions"
+# These switches make the program smaller by 800 bytes.
+SMALLER = "-fipa-pta -fno-tree-ch -fno-tree-loop-im -fno-move-loop-invariants -fno-inline-small-functions"
 
 
 def lowest_bit(text: str) -> str:
