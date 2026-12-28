@@ -29,6 +29,8 @@ pub struct Settings {
     pub flashing: Option<Flashing>,
     /// The build of the Fidoo firmware that the user does not want to hear about now.
     pub later: Option<[u8; 3]>,
+    /// The user of a QK61 V2 with the factory's firmware has heard that there is ours.
+    pub offered: bool,
 }
 
 /// What to remember while the keyboard gets another firmware, because the keymap may be gone afterwards.

@@ -226,3 +226,41 @@ fn the_firmware_table_has_the_same_places() {
     }
     assert_eq!(std::fs::read_to_string(path).unwrap_or_default().replace("\r\n", "\n"), text);
 }
+
+/// The keyboard on the website shows modes of the firmware. This writes their frames into a picture: a pixel is a key,
+/// a row a frame, and the modes stand one below the other in the order of `site/lights.js`.
+/// `cargo test the_site_gets_its_lights -- --ignored`
+#[test]
+#[ignore = "writes site/lights.png"]
+fn the_site_gets_its_lights() {
+    const SHOWN: [&str; 8] = ["aurora", "city", "snake", "lava", "ticker", "fireworks", "radar", "equaliser"];
+    const FRAMES: usize = 160;
+    /// So many frames at the end turn into the ones before the beginning, so that nobody sees the seam.
+    const SEAM: usize = 16;
+    const STEP: u16 = 62;
+    let board = Board::new(Model::Qk61V2);
+    let grid = Grid::new(&board);
+    let facts = Facts::new(64, "FIDOO APP ♥ ");
+    let mut picture = Vec::new();
+    for id in SHOWN {
+        let number = MODES.iter().position(|m| m.id == id).unwrap();
+        let mode = &MODES[number];
+        let mut player = Player::new(number as u8, 7);
+        for _ in 0..mode.telling() / STEP as u32 - SEAM as u32 {
+            player.skip(&grid, &facts, look(mode), STEP);
+        }
+        let frames: Vec<Vec<Rgb>> =
+            (0..SEAM + FRAMES).map(|_| player.frame(&grid, &facts, look(mode), STEP, None)).collect();
+        for n in 0..FRAMES {
+            let (now, turn) = (&frames[SEAM + n], (n + SEAM + 1).saturating_sub(FRAMES));
+            for (key, colour) in now.iter().enumerate() {
+                for (c, v) in colour.iter().enumerate() {
+                    let before = frames[turn.saturating_sub(1)][key][c] as usize;
+                    picture.push(((*v as usize * (SEAM - turn) + before * turn) / SEAM) as u8);
+                }
+            }
+        }
+    }
+    let (w, h) = (board.keys.len() as u32, (FRAMES * SHOWN.len()) as u32);
+    image::save_buffer("site/lights.png", &picture, w, h, image::ColorType::Rgb8).unwrap();
+}

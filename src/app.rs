@@ -1,7 +1,7 @@
 //! The window: top bar, pages, the bar with unwritten edits.
 
 use crate::access;
-use crate::board::{Board, VENDOR_FIDOO, Vendor};
+use crate::board::{Board, Model, VENDOR_FIDOO, Vendor};
 use crate::draft::{Draft, Edits, Light, Place, Snapshot, Spot};
 use crate::drawing::{Drawing, SLOTS};
 use crate::effects;
@@ -1010,12 +1010,41 @@ impl App {
             && self.has_firmware()
     }
 
+    /// Whether to tell the owner of a QK61 V2 about the Fidoo firmware. They hear of it once, and not at all if they
+    /// have already installed something here: whoever goes back to the factory's firmware knows ours. The page of the
+    /// keys needs its height for the bar with the edits, so the offer stands above the lights only.
+    fn has_offer(&self, work: &Work) -> bool {
+        self.page == Page::Light
+            && work.board.model == Model::Qk61V2
+            && work.draft.base().fidoo.is_none()
+            && !self.settings.offered
+            && self.settings.flashing.is_none()
+            && self.device.install.is_none()
+            && self.has_firmware()
+    }
+
+    /// The offer does not come back after an answer.
+    pub fn stop_offering(&mut self) {
+        if !self.settings.offered {
+            self.settings.offered = true;
+            self.keep_settings();
+        }
+    }
+
     /// Why there is no link, or that there is a newer firmware. Stands above the pages.
-    fn notice(&mut self, ui: &mut Ui) {
+    fn notice(&mut self, ui: &mut Ui, offer: bool) {
         let (text, blocked) = match &self.trouble {
             Some(Trouble::NoAccess { dongle, .. }) if cfg!(target_os = "linux") => (blocked(*dongle).to_owned(), true),
             Some(Trouble::TooOld(v)) => (format!("{} {v}", tr("Прошивка слишком старая, протокол VIA", "The firmware is too old, VIA protocol")), false),
             Some(_) => (tr("Клавиатура занята: закройте VIA и вкладки с ней", "The keyboard is busy: close VIA and its browser tabs").to_owned(), false),
+            None if offer => (
+                tr(
+                    "Для QK61 V2 есть прошивка Fidoo: ещё 56 режимов, заряд в процентах и настройка без кабеля",
+                    "There is a Fidoo firmware for the QK61 V2: 56 more modes, battery level and settings without a cable",
+                )
+                .to_owned(),
+                false,
+            ),
             None => (tr("Для клавиатуры есть новая прошивка Fidoo", "There is a newer Fidoo firmware for the keyboard").to_owned(), false),
         };
         ui.horizontal_centered(|ui| {
@@ -1025,6 +1054,14 @@ impl App {
                     self.allow(ui);
                     if quiet(ui, tr("Скопировать команду", "Copy the command")).clicked() {
                         ui.ctx().copy_text(access::command());
+                    }
+                } else if self.trouble.is_none() && offer {
+                    if primary(ui, tr("Подробнее", "Learn more")).clicked() {
+                        self.stop_offering();
+                        self.go(Page::Device);
+                    }
+                    if quiet(ui, tr("Не показывать", "Dismiss")).clicked() {
+                        self.stop_offering();
                     }
                 } else if self.trouble.is_none() {
                     if primary(ui, tr("Обновить", "Update")).clicked() {
@@ -1342,9 +1379,10 @@ impl App {
             return;
         };
         work.vendor = numbering(&work.board, work.draft.base(), self.settings.new_firmware && self.demo.is_none());
-        if self.trouble.is_some() || self.has_news(&work) {
+        let offer = self.has_offer(&work);
+        if self.trouble.is_some() || offer || self.has_news(&work) {
             let frame = Frame::new().fill(PANEL).inner_margin(Margin::symmetric(24, 0));
-            Panel::top("notice").exact_size(EDITS).show_separator_line(false).frame(frame).show(ui, |ui| self.notice(ui));
+            Panel::top("notice").exact_size(EDITS).show_separator_line(false).frame(frame).show(ui, |ui| self.notice(ui, offer));
         }
         let light = work.draft.light_edits() != (None, None) || !work.unsent().is_empty();
         // A keyboard that is only asleep gets the light by itself.

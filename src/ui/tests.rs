@@ -386,6 +386,42 @@ fn a_newer_firmware_is_offered_on_every_page_until_the_user_says_later() {
     assert_eq!(store.settings().later, Some(crate::firmware::own_date()));
 }
 
+#[test]
+fn the_firmware_is_offered_once_and_only_to_a_qk61_v2_without_it() {
+    let offer = "Для QK61 V2 есть прошивка Fidoo: ещё 56 режимов, заряд в процентах и настройка без кабеля";
+    for (example, name) in [
+        (FIDOO, "ui-offer-has"),
+        (Example { model: Model::Qk61V1, fidoo: false }, "ui-offer-v1"),
+        (Example { model: Model::Qk75, fidoo: false }, "ui-offer-75"),
+    ] {
+        assert!(open_with(example, name).0.query_by_label(offer).is_none(), "{name}");
+    }
+
+    let (mut w, store) = open(Model::Qk61V2, "ui-offer-no");
+    settle(&mut w);
+    assert!(w.query_by_label(offer).is_some());
+    click(&mut w, "Клавиши");
+    assert!(w.query_by_label(offer).is_none());
+    w.state_mut().as_mut().unwrap().go(Page::Light);
+    settle(&mut w);
+    click(&mut w, "Не показывать");
+    assert!(w.query_by_label(offer).is_none());
+    assert!(store.settings().offered);
+
+    let (mut w, store) = open(Model::Qk61V2, "ui-offer-yes");
+    settle(&mut w);
+    click(&mut w, "Подробнее");
+    assert!(w.query_by_label("Установить прошивку Fidoo").is_some());
+    w.state_mut().as_mut().unwrap().go(Page::Light);
+    settle(&mut w);
+    assert!(w.query_by_label(offer).is_none());
+    assert!(store.settings().offered);
+    // The answer holds after a restart.
+    let mut w = open_in(Example { model: Model::Qk61V2, fidoo: false }, &store);
+    settle(&mut w);
+    assert!(w.query_by_label(offer).is_none());
+}
+
 fn stage(a: &App) -> Option<&Stage> {
     a.device.install.as_ref().map(|j| &j.stage)
 }

@@ -141,6 +141,7 @@ impl App {
 
     /// The click that starts it all.
     pub fn install(&mut self, ctx: &Context, kind: Kind) {
+        self.stop_offering();
         let (tx, download) = channel();
         let (dir, repaint, example) = (self.store.dir().to_owned(), ctx.clone(), self.demo.is_some());
         std::thread::spawn(move || {
