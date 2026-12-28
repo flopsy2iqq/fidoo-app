@@ -21,6 +21,14 @@ No keyboard at hand? Any model can be opened as an example from the first screen
 
 ![Lighting page](docs/light.en.png)
 
+**Games.** Snake, ping-pong, falling blocks, the chase and the highway can be played on the keys themselves: the keyboard is the field, and W, A, S and D steer. The app shows the points and the best result.
+
+![Snake on the keys](docs/game.en.png)
+
+**The equaliser** listens to what the computer plays and moves its bars to the music. The sound stays on the computer: the app neither records nor sends it.
+
+Games and music run on a QK61 V2 with the Fidoo firmware over the cable while the app is open. Over the dongle and with the factory firmware they show only on the screen.
+
 **Drawings.** Paint every key separately with a brush, a fill or a gradient. A drawing can breathe, twinkle, run in a wave or answer to key presses. A keyboard with the Fidoo firmware holds eight of them.
 
 ![Painting key by key](docs/drawing.en.png)

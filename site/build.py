@@ -48,7 +48,7 @@ WORDS = {
         "menu": "Pages",
     },
 }
-PICTURES = ["light", "keys", "presets", "install", "drawing"]
+PICTURES = ["light", "game", "keys", "presets", "install", "drawing"]
 
 
 def read(name):

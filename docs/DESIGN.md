@@ -31,12 +31,19 @@
 | `loader.rs` | Finds the drive of the loader on Windows and Linux and puts the file there |
 | `access.rs` | The rule of udev that lets the app in on Linux |
 | `engine.rs`, `light/` | The light engine, written in C, because the firmware runs the same code |
+| `games.rs`, `sound.rs`, `ui/play.rs` | The lights that the app plays itself: rules of the games, the ear of the equaliser, and their part of the window |
 | `drawing.rs`, `stage.rs` | Drawings, and what the keys on the screen show |
 | `app.rs`, `ui/` | The window |
 
 The window never waits for the keyboard. It sends an `Order` to the worker and gets an `Event` back.
 
 Light and drawings reach the keyboard as soon as they change. Keys and macros wait in the draft for the button. Behind the dongle the keyboard may be asleep: then the newest order of each kind waits until it answers again. The app never replaces or deletes a drawing here with one from the keyboard, it only fills empty places.
+
+### Lights that the app plays
+
+In a game and in the equaliser that hears the computer, the app computes every frame. The window shows it, and over the cable the worker sends it to a keyboard with the Fidoo firmware as a drawing in a borrowed place, only the parts that have changed. Nothing of this may wear out the flash memory of the keyboard. It saves a drawing when it is told to (`09`), so orders to save wait until the place is given back. A frame has the unused bits of its painted keys set. So the app knows it from a drawing of the user, and removes it at the next connection if a crash or a pulled cable has left it there. `<keyboard>-live.json` remembers what was in its place before.
+
+The equaliser listens on a thread of its own: through the loopback of WASAPI on Windows, through `parec` or `pw-record` on Linux. `.github/sound.sh` checks both ways on Linux with a tone.
 
 `firmware/` has a [description of its own](../firmware/README.md), and [PROTOCOL.md](PROTOCOL.md) tells how the app talks to it.
 

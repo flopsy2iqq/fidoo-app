@@ -32,7 +32,7 @@ A drawing of the QK61 has 196 bytes:
 | --- | --- |
 | 1 | Motion, a place in `LIGHT_MOTIONS` |
 | 1 | Mode under the drawing, a place in `LIGHT_MODES`, or `FF` for the dark |
-| 11 | A bit for every key that is painted, the lowest bit first |
+| 11 | A bit for every key that is painted, the lowest bit first. The app sets the last four bits, which belong to no key, in the frames of a light that it plays itself |
 | 3 × 61 | Red, green and blue of every key, from left to right and from top to bottom |
 
 ## Numbers of effects
