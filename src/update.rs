@@ -64,9 +64,9 @@ fn latest(page: &str) -> Result<Version, String> {
     version.ok_or_else(|| "no version on the page".into())
 }
 
-/// The checksum of a file in the output of `sha256sum`.
+/// The checksum of a file in the output of `sha256sum`. Before the name comes a space, and then another or a star.
 fn sum_of<'a>(sums: &'a str, file: &str) -> Option<&'a str> {
-    let sum = sums.lines().find_map(|l| l.split_once("  ").filter(|(_, name)| *name == file))?.0;
+    let sum = sums.lines().find_map(|l| l.split_once(' ').filter(|(_, name)| name.strip_prefix([' ', '*']) == Some(file)))?.0;
     (sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit())).then_some(sum)
 }
 
@@ -380,6 +380,7 @@ mod tests {
         let sum = "a".repeat(64);
         let list = format!("{}  other\n{sum}  {FILE}\nshort  third\n", "b".repeat(64));
         assert_eq!(sum_of(&list, FILE), Some(sum.as_str()));
+        assert_eq!(sum_of(&format!("{sum} *{FILE}\n"), FILE), Some(sum.as_str()));
         assert_eq!(sum_of(&list, "third"), None);
         assert_eq!(sum_of(&list, "fourth"), None);
     }

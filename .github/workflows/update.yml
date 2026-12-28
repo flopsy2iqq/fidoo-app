@@ -1,0 +1,27 @@
+name: Update
+
+# The app replaces itself with a later version of it, on both systems.
+on:
+  push:
+    branches: ["**"]
+    paths: ["src/update.rs", "src/firmware.rs", "src/main.rs", "Cargo.*", ".github/update.sh", ".github/page.py", ".github/workflows/update.yml"]
+  pull_request:
+    paths: ["src/update.rs", "src/firmware.rs", "src/main.rs", "Cargo.*", ".github/update.sh", ".github/page.py", ".github/workflows/update.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: sh .github/update.sh trial

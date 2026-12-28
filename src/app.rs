@@ -19,7 +19,7 @@ use crate::ui::{
     install::{Install, Kind, Stage},
     keyboard, keys::KeysPage, keys::usb_code, light::LightPage, macros::MacroPage, presets::PresetPage, window,
 };
-use crate::update::{State, Updater};
+use crate::update::{State, Updater, Version};
 use crate::via::{Fidoo, channel};
 use crate::worker::{self, Event, Example, Order, Trouble, Worker};
 use eframe::egui::{self, Frame, Id, Label, Margin, Panel, Rect, RichText, Stroke, StrokeKind, Ui, vec2};
@@ -246,6 +246,8 @@ pub struct Shot {
     pub paint: bool,
     /// Installs the Fidoo firmware into the example.
     pub install: bool,
+    /// There is a newer version of the app.
+    pub news: bool,
     /// Which frame to save, to look at a movement halfway.
     pub frame: u32,
 }
@@ -793,6 +795,9 @@ impl App {
             }
             if *frames == 6 && let Some(mut w) = self.work.take() {
                 let (effect, lamp, paint) = (shot.effect, shot.lamp, shot.paint);
+                if shot.news {
+                    self.update.state = State::Newer(Version::own());
+                }
                 self.show_off(&mut w, effect, lamp, paint);
                 if self.page == Page::Presets {
                     self.example_presets(&mut w);
