@@ -1,0 +1,156 @@
+@font-face {
+  font-family: Onest;
+  src: url(onest.ttf) format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  --back: #17181b;
+  --panel: #1f2024;
+  --case: #0e0f11;
+  --line: #303238;
+  --cap: #2c2e33;
+  --text: #f2f2f3;
+  --muted: #a3a5ac;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  margin: 0;
+  background: var(--back);
+  color: var(--text);
+  font: 420 1.0625rem/1.6 Onest, "Segoe UI", system-ui, sans-serif;
+}
+
+a { color: inherit; text-decoration-color: var(--muted); text-underline-offset: 0.2em; }
+a:hover { text-decoration-color: currentColor; }
+:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; border-radius: 4px; }
+
+.top, main, footer { max-width: 70rem; margin: 0 auto; padding: 0 1.5rem; }
+
+.top { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 2rem; padding-block: 1.25rem; }
+.brand { display: flex; align-items: center; gap: 0.65rem; font-weight: 620; text-decoration: none; margin-right: auto; }
+.brand img { width: 2.6rem; height: 2.6rem; margin: 0 -0.35rem 0 -0.45rem; }
+nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1.4rem; font-size: 0.95rem; }
+nav a { color: var(--muted); text-decoration: none; padding: 0.3rem 0; border-bottom: 2px solid transparent; }
+nav a:hover { color: var(--text); }
+nav a[aria-current] { color: var(--text); border-color: var(--text); }
+
+h1, h2, h3 { font-weight: 620; line-height: 1.15; text-wrap: balance; }
+h1 { font-size: clamp(2.1rem, 5.5vw, 3.4rem); letter-spacing: -0.025em; margin: 3rem 0 1rem; }
+h2 { font-size: clamp(1.45rem, 3vw, 1.9rem); letter-spacing: -0.015em; margin: 4rem 0 0.9rem; }
+h3 { font-size: 1.12rem; margin: 2rem 0 0.4rem; }
+p, ul, ol { max-width: 42rem; margin: 0 0 1rem; text-wrap: pretty; }
+ul, ol { padding-left: 1.3rem; }
+li { margin-bottom: 0.4rem; }
+.lead { font-size: 1.25rem; line-height: 1.5; max-width: 38rem; }
+.quiet { color: var(--muted); font-size: 0.94rem; }
+
+/* Buttons are keys, and there is one white key on a page. */
+.keys { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 1.75rem 0 1rem; }
+.key {
+  display: inline-block;
+  padding: 0.7rem 1.35rem 0.75rem;
+  border-radius: 9px;
+  background: var(--cap);
+  box-shadow: 0 4px 0 #1b1d20;
+  font-weight: 620;
+  text-decoration: none;
+  transition: transform 0.16s ease-out, box-shadow 0.16s ease-out, background 0.12s;
+}
+.key.main { background: var(--text); color: var(--back); box-shadow: 0 4px 0 #a6a8af; }
+.key:hover { background: #3a3c42; }
+.key.main:hover { background: #fff; }
+.key:active { transform: translateY(3px); box-shadow: 0 1px 0 #1b1d20; transition-duration: 0.04s; }
+.key.main:active { box-shadow: 0 1px 0 #a6a8af; }
+
+/* The keyboard. Its measures are parts of a key, --u, and the light of a key is --c. */
+.show { margin: 3rem 0 0; container-type: inline-size; }
+.board {
+  --u: calc((100cqi - 2.35cqi) / 15);
+  position: relative;
+  height: calc(5 * var(--u) + 2.6cqi);
+  background: var(--case);
+  border: 1px solid var(--line);
+  border-radius: 1.3cqi;
+}
+.board b {
+  --c: 20 20 22;
+  position: absolute;
+  left: calc(1.3cqi + var(--x) * var(--u));
+  top: calc(1.3cqi + var(--y) * var(--u));
+  width: calc(var(--w) * var(--u) - 0.42cqi);
+  height: calc(var(--u) - 0.42cqi);
+  padding: 0.5cqi 0.85cqi;
+  border-radius: 0.95cqi;
+  background: var(--panel);
+  border: max(1px, 0.14cqi) solid rgb(var(--c) / 0.85);
+  box-shadow: 0 0 1.5cqi rgb(var(--c) / 0.55);
+  color: color-mix(in srgb, rgb(var(--c)) 70%, #fff);
+  font-size: max(7px, 1.85cqi);
+  font-weight: 620;
+  line-height: 1.2;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.board b.long { font-size: max(6px, 1.35cqi); }
+.board noscript img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.modes { display: flex; flex-wrap: wrap; gap: 0.2rem 1.5rem; margin: 1.1rem 0 0.8rem; }
+.modes button {
+  padding: 0.35rem 0;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.modes button:hover { color: var(--text); }
+.modes [aria-pressed="true"] { color: var(--text); font-weight: 620; border-color: var(--text); }
+
+.picture { margin: 1.5rem 0 0; }
+.picture img { display: block; width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--line); }
+
+.part { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); gap: 1.5rem 3rem; align-items: start; margin-top: 4.5rem; }
+.part h2 { margin-top: 0; }
+.part .picture { margin: 0; }
+
+.wide { overflow-x: auto; margin: 1rem 0 1.5rem; }
+table { border-collapse: collapse; }
+th, td { text-align: left; vertical-align: top; padding: 0.55rem 2rem 0.55rem 0; border-bottom: 1px solid var(--line); }
+th { font-weight: 620; }
+thead th { color: var(--muted); font-weight: 420; font-size: 0.94rem; }
+kbd {
+  display: inline-block;
+  min-width: 1.9em;
+  padding: 0.05em 0.5em 0.1em;
+  border-radius: 5px;
+  background: var(--cap);
+  box-shadow: 0 2px 0 #1b1d20;
+  font: 620 0.9em/1.5 Onest, sans-serif;
+  text-align: center;
+  white-space: nowrap;
+}
+code { font: 0.92em/1.5 ui-monospace, Consolas, monospace; background: var(--panel); padding: 0.1em 0.35em; border-radius: 4px; }
+.careful { border-left: 3px solid var(--text); padding: 0.2rem 0 0.2rem 1.1rem; margin: 1.5rem 0; }
+.careful p:last-child { margin-bottom: 0; }
+
+footer { margin-top: 6rem; padding-block: 2rem 3rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.94rem; }
+footer p { margin-bottom: 0.4rem; }
+
+@media (max-width: 48rem) {
+  .part { grid-template-columns: minmax(0, 1fr); margin-top: 3.5rem; }
+  h1 { margin-top: 1.75rem; }
+  .show { margin-top: 2.25rem; }
+  th, td { padding-right: 1.1rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .key { transition: none; }
+}

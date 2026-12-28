@@ -1,0 +1,88 @@
+title: Софт для CIDOO QK61 и QK75: подсветка, клавиши, прошивка
+about: Fidoo App настраивает клавиатуры CIDOO QK61, QK61 V2 и QK75 вместо VIA: подсветка, клавиши, макросы, пресеты. Один файл для Windows и Linux, без JSON и драйверов.
+---
+<h1>Софт для CIDOO QK61 и QK75</h1>
+<p class="lead">Fidoo App настраивает подсветку, клавиши и макросы вместо VIA. Это один файл на русском языке: ни установки, ни драйверов, ни поисков JSON.</p>
+<p class="keys"><a class="key main" href="{get}fidoo-app-windows-x64.exe">Скачать для Windows</a><a class="key" href="{get}fidoo-app-linux-x64">Скачать для Linux</a></p>
+<p class="quiet">Бесплатно и с открытым кодом. Windows 10 и 11, Linux x86-64. Файл для Windows не подписан, поэтому система может предупредить о неизвестном издателе.</p>
+
+<section class="show" aria-label="Режимы подсветки">
+<div class="board" data-lights="{root}lights.png" aria-hidden="true"><noscript><img src="{root}img/light.webp" alt=""></noscript></div>
+<div class="modes">
+<button type="button" aria-pressed="true">Северное сияние</button>
+<button type="button" aria-pressed="false">Ночной город</button>
+<button type="button" aria-pressed="false">Змейка</button>
+<button type="button" aria-pressed="false">Лавовая лампа</button>
+<button type="button" aria-pressed="false">Бегущая строка</button>
+<button type="button" aria-pressed="false">Фейерверк</button>
+<button type="button" aria-pressed="false">Радар</button>
+<button type="button" aria-pressed="false">Эквалайзер</button>
+</div>
+<p class="quiet">Восемь из 56 режимов прошивки Fidoo для QK61 V2. Кадры посчитал тот же код, который работает в клавиатуре.</p>
+</section>
+<script src="{root}lights.js" defer></script>
+
+<section class="part">
+<div>
+<h2>Подсветка</h2>
+<p>У QK61 V2 и QK75 с заводской прошивкой 45 режимов, у QK61 V1 их 38. У каждого есть живая миниатюра, а яркость, скорость и цвет меняются на клавиатуре сразу.</p>
+<p><a href="{root}podsvetka/">Как поменять подсветку</a></p>
+</div>
+<p class="picture">[[picture light | Страница подсветки в Fidoo App: клавиатура QK61 V2, миниатюры режимов, яркость и скорость]]</p>
+</section>
+
+<section class="part">
+<div>
+<h2>Клавиши</h2>
+<p>Нажмите на клавишу и выберите, что она делает. Действия ищутся по смыслу: «громче», «снимок экрана».</p>
+<p>Одна клавиша может работать за две: Caps Lock при нажатии станет Esc, а при удержании Ctrl. Чтобы поменять две клавиши местами, перетащите одну на другую.</p>
+<p><a href="{root}goryachie-klavishi/">Заводские сочетания с Fn</a></p>
+</div>
+<p class="picture">[[picture keys | Редактор раскладки в Fidoo App]]</p>
+</section>
+
+<section class="part">
+<div>
+<h2>Пресеты</h2>
+<p>Подсветка, клавиши, макросы и время сна хранятся вместе под одним именем. Один щелчок настраивает клавиатуру для игры, другой возвращает её к работе.</p>
+</div>
+<p class="picture">[[picture presets | Страница пресетов в Fidoo App]]</p>
+</section>
+
+<h2>Прошивка для QK61 V2</h2>
+<p>Программа работает и с заводской прошивкой. Но у той есть пределы, поэтому для QK61 V2 есть своя, с открытым кодом. Ставится она одной кнопкой, и так же одной кнопкой возвращается заводская.</p>
+<div class="wide"><table>
+<thead><tr><th></th><th>Заводская</th><th>Fidoo</th></tr></thead>
+<tbody>
+<tr><th>Режимы подсветки клавиш</th><td>45</td><td>101</td></tr>
+<tr><th>Свой цвет у каждой клавиши</th><td>нет</td><td>8 рисунков</td></tr>
+<tr><th>Настройка через донгл 2,4 ГГц</th><td>нет, только кабель</td><td>есть</td></tr>
+<tr><th>Заряд на экране компьютера</th><td>нет</td><td>в процентах</td></tr>
+<tr><th>Время до сна</th><td>одно</td><td>от минуты до «никогда»</td></tr>
+</tbody>
+</table></div>
+<p><a href="{root}proshivka/">Как поставить прошивку и вернуть заводскую</a></p>
+
+<h2>Ваша раскладка в сохранности</h2>
+<p>При подключении программа только читает клавиатуру и сразу сохраняет раскладку в файл. Правки копятся в черновике, и в клавиатуре ничего не меняется, пока вы не нажмёте «Записать в клавиатуру». Перед записью программа сохраняет ещё одну копию, пишет только изменённые клавиши и сверяет результат.</p>
+
+<h2>Какие клавиатуры подходят</h2>
+<div class="wide"><table>
+<thead><tr><th>Клавиатура</th><th>Программа</th><th>Прошивка Fidoo</th></tr></thead>
+<tbody>
+<tr><th>CIDOO QK61 V2</th><td>проверена на настоящей клавиатуре</td><td>есть, пробная</td></tr>
+<tr><th>CIDOO QK61 (V1)</th><td>по файлам CIDOO, ждёт подтверждения владельцев</td><td>нет</td></tr>
+<tr><th>CIDOO QK75</th><td>по файлам CIDOO, ждёт подтверждения владельцев</td><td>нет</td></tr>
+</tbody>
+</table></div>
+<p>Если у вас QK61 V1 или QK75, <a href="{repo}/issues">напишите</a>, всё ли работает.</p>
+
+<h2>Вопросы</h2>
+<h3>Нужен ли драйвер?</h3>
+<p>Нет. Windows и Linux знают эту клавиатуру сами. На Linux программе нужно один раз разрешить доступ к ней: для этого есть кнопка.</p>
+<h3>Работает ли программа через донгл или Bluetooth?</h3>
+<p>С заводской прошивкой настройки меняются только по кабелю. С прошивкой Fidoo на QK61 V2 хватает донгла 2,4 ГГц. По Bluetooth клавиатура печатает, но не настраивается.</p>
+<h3>Есть ли версия для macOS?</h3>
+<p>Нет, только для Windows и Linux. При этом клавиатуру, настроенную в программе, можно подключить к Mac: настройки хранятся в ней самой.</p>
+<h3>А если я всё-таки хочу VIA?</h3>
+<p>Тогда понадобится файл JSON для вашей модели. <a href="{root}json-via/">Где его взять и как загрузить</a>.</p>

@@ -1,0 +1,33 @@
+name: Website
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "docs/*.png", "assets/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          python3 -m venv /tmp/python
+          /tmp/python/bin/pip install --quiet pillow
+          /tmp/python/bin/python site/build.py _site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+      - id: publish
+        uses: actions/deploy-pages@v5

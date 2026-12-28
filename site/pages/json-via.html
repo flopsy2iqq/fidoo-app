@@ -1,0 +1,42 @@
+title: JSON для CIDOO QK61 V2, QK61 и QK75: где скачать для VIA
+about: Где скачать файл JSON для CIDOO QK61, QK61 V2 и QK75, как загрузить его в VIA и что делать, если VIA не видит клавиатуру. И как обойтись без JSON.
+alone: yes
+---
+<h1>JSON для CIDOO QK61, QK61 V2 и QK75</h1>
+<p class="lead">VIA узнаёт клавиатуру CIDOO только с файлом JSON для её модели. Вот где он лежит и как его загрузить.</p>
+
+<h2>Где скачать</h2>
+<p>Файлы для всех трёх клавиатур выложены на <a href="https://cidootech.com/pages/downloads">странице загрузок CIDOO</a>: «CIDOO QK61 JSON», «CIDOO QK61 V2 JSON» и «CIDOO QK75 JSON». Это архивы, файл <code>.json</code> лежит внутри.</p>
+<p>Файл должен быть именно от вашей модели: у первой QK61 и у QK61 V2 разные номера USB, и чужой файл VIA не примет.</p>
+<div class="wide"><table>
+<thead><tr><th>Клавиатура</th><th>VID</th><th>PID</th></tr></thead>
+<tbody>
+<tr><th>QK61 (V1)</th><td><code>28E9</code></td><td><code>3008</code></td></tr>
+<tr><th>QK61 V2</th><td><code>36B0</code></td><td><code>3035</code></td></tr>
+<tr><th>QK75</th><td><code>36B0</code></td><td><code>30CC</code></td></tr>
+</tbody>
+</table></div>
+<p>Свои номера видно в Chrome или Edge по адресу <code>chrome://usb-internals</code>, на вкладке Devices.</p>
+
+<h2>Как загрузить в VIA</h2>
+<ol>
+<li>Поставьте переключатель на клавиатуре в положение для кабеля и подключите её.</li>
+<li>Откройте <a href="https://usevia.app">usevia.app</a> в Chrome, Edge или другом браузере на Chromium.</li>
+<li>В настройках VIA включите «Show Design tab».</li>
+<li>На вкладке Design нажмите «Load» и выберите файл <code>.json</code>.</li>
+<li>Вернитесь на вкладку Configure и разрешите браузеру доступ к клавиатуре.</li>
+</ol>
+
+<h2>VIA не видит клавиатуру</h2>
+<ul>
+<li>Клавиатура подключена через донгл или Bluetooth. VIA работает только по кабелю, и переключатель должен стоять посередине.</li>
+<li>JSON от другой модели. Сверьте номера с таблицей выше.</li>
+<li>Клавиатуру держит другая вкладка или программа. Закройте лишние.</li>
+<li>Браузер не умеет WebHID. Firefox и Safari не подойдут.</li>
+<li>На Linux браузеру нужно правило udev, иначе система не пустит его к клавиатуре.</li>
+</ul>
+
+<h2>Без JSON</h2>
+<p>Fidoo App узнаёт QK61, QK61 V2 и QK75 сама, и искать файлы не нужно. Это одна программа на русском языке вместо VIA: подсветка с живыми миниатюрами, раскладка, макросы и пресеты.</p>
+<p class="keys"><a class="key main" href="{get}fidoo-app-windows-x64.exe">Скачать для Windows</a><a class="key" href="{get}fidoo-app-linux-x64">Скачать для Linux</a></p>
+<p class="picture">[[picture keys | Раскладка CIDOO QK61 V2 в Fidoo App вместо VIA]]</p>

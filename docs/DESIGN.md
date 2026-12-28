@@ -44,6 +44,10 @@ Light and drawings reach the keyboard as soon as they change. Keys and macros wa
 
 The interface is grey, with one white key in it. White marks what is chosen or matters most: the selected key, the active option, the main button. The only colours on the screen are those of the backlight. Legends sit in the corner of a key, as on the logo. Buttons are keys too: they sink when pressed.
 
+## Website
+
+`site/build.py` puts the pages in `site/pages` together with the pictures from `docs/`, and `.github/workflows/pages.yml` publishes them after every change on `main`. The keyboard on the home page plays frames of the real light engine: `cargo test the_site_gets_its_lights -- --ignored` writes them to `site/lights.png`.
+
 ## Keyboards
 
 | | QK61 V1 | QK61 V2 | QK75 |

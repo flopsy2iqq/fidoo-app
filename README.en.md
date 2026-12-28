@@ -2,7 +2,7 @@
 
 Fidoo App sets up CIDOO QK61 V1, QK61 V2 and QK75 keyboards in place of VIA. It is a single file: nothing to install, no JSON to look for. It runs on Windows and Linux.
 
-[Русский](README.md)
+[Website](https://flopsy2iqq.github.io/fidoo-app/en/) | [Русский](README.md)
 
 ## Download
 

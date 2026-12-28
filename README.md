@@ -1,8 +1,15 @@
 <p align="center"><img src="docs/banner.png" alt="Fidoo App"></p>
 
-Fidoo App настраивает клавиатуры CIDOO QK61 V1, QK61 V2 и QK75 вместо VIA. Это один файл: его не нужно устанавливать, и к нему не нужно искать JSON. Работает в Windows и Linux.
+Fidoo App — софт для клавиатур CIDOO QK61 V1, QK61 V2 и QK75 вместо VIA: подсветка, раскладка, макросы и прошивка. Это один файл: его не нужно устанавливать, драйвер ему не нужен, и искать к нему JSON тоже. Работает в Windows и Linux.
 
-[English](README.en.md)
+[Сайт](https://flopsy2iqq.github.io/fidoo-app/) | [English](README.en.md)
+
+Коротко о частых вопросах:
+
+- [Как поменять подсветку на QK61 V2 и QK75](https://flopsy2iqq.github.io/fidoo-app/podsvetka/)
+- [Горячие клавиши QK61 и QK61 V2, все сочетания с Fn](https://flopsy2iqq.github.io/fidoo-app/goryachie-klavishi/)
+- [Прошивка QK61 V2: как поставить и как вернуть заводскую](https://flopsy2iqq.github.io/fidoo-app/proshivka/)
+- [Где взять JSON для VIA и что делать, если VIA не видит клавиатуру](https://flopsy2iqq.github.io/fidoo-app/json-via/)
 
 ## Скачать
 

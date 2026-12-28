@@ -1,0 +1,76 @@
+title: CIDOO QK61 and QK75 software: lighting, keymap, firmware
+about: Fidoo App sets up CIDOO QK61, QK61 V2 and QK75 keyboards in place of VIA: lighting, keymap, macros and presets. One file for Windows and Linux, no JSON needed.
+---
+<h1>Software for the CIDOO QK61 and QK75</h1>
+<p class="lead">Fidoo App sets up lighting, keys and macros in place of VIA. It is one file: nothing to install, no driver, no JSON to look for.</p>
+<p class="keys"><a class="key main" href="{get}fidoo-app-windows-x64.exe">Download for Windows</a><a class="key" href="{get}fidoo-app-linux-x64">Download for Linux</a></p>
+<p class="quiet">Free and open source. Windows 10 and 11, Linux x86-64. The Windows file is not signed, so the system may warn about an unknown publisher.</p>
+
+<section class="show" aria-label="Light modes">
+<div class="board" data-lights="{root}lights.png" aria-hidden="true"><noscript><img src="{root}img/light.en.webp" alt=""></noscript></div>
+<div class="modes">
+<button type="button" aria-pressed="true">Northern lights</button>
+<button type="button" aria-pressed="false">Night city</button>
+<button type="button" aria-pressed="false">Snake</button>
+<button type="button" aria-pressed="false">Lava lamp</button>
+<button type="button" aria-pressed="false">Ticker</button>
+<button type="button" aria-pressed="false">Fireworks</button>
+<button type="button" aria-pressed="false">Radar</button>
+<button type="button" aria-pressed="false">Equaliser</button>
+</div>
+<p class="quiet">Eight of the 56 modes in the Fidoo firmware for the QK61 V2. The frames come from the same code that runs in the keyboard.</p>
+</section>
+<script src="{root}lights.js" defer></script>
+
+<section class="part">
+<div>
+<h2>Lighting</h2>
+<p>With the factory firmware the QK61 V2 and QK75 have 45 modes, the QK61 V1 has 38. Each one has a live miniature, and brightness, speed and colour change on the keyboard right away.</p>
+</div>
+<p class="picture">[[picture light.en | The lighting page of Fidoo App with a QK61 V2]]</p>
+</section>
+
+<section class="part">
+<div>
+<h2>Keys</h2>
+<p>Click a key and choose what it does. Actions can be found by meaning: "louder", "screenshot".</p>
+<p>One key can do two jobs: Caps Lock can be Esc when tapped and Ctrl when held. Drag one key onto another to swap them.</p>
+</div>
+<p class="picture">[[picture keys.en | The keymap editor of Fidoo App]]</p>
+</section>
+
+<section class="part">
+<div>
+<h2>Presets</h2>
+<p>Lighting, keys, macros and sleep times are kept together under one name. One click sets the keyboard up for a game, another one for work.</p>
+</div>
+<p class="picture">[[picture presets.en | The presets page of Fidoo App]]</p>
+</section>
+
+<h2>Firmware for the QK61 V2</h2>
+<p>The app works with the factory firmware too. But that has its limits, so there is an open source one for the QK61 V2. One button installs it, and one button brings the factory firmware back.</p>
+<div class="wide"><table>
+<thead><tr><th></th><th>Factory</th><th>Fidoo</th></tr></thead>
+<tbody>
+<tr><th>Light modes for the keys</th><td>45</td><td>101</td></tr>
+<tr><th>A colour for every single key</th><td>no</td><td>8 drawings</td></tr>
+<tr><th>Settings over the 2.4 GHz dongle</th><td>no, cable only</td><td>yes</td></tr>
+<tr><th>Battery level on the computer</th><td>no</td><td>in percent</td></tr>
+<tr><th>Time until sleep</th><td>fixed</td><td>from a minute to never</td></tr>
+</tbody>
+</table></div>
+<p>It is still a trial build: so far it has run on two real QK61 V2. <a href="{repo}/tree/main/firmware">Source code and checks</a></p>
+
+<h2>Your keymap is safe</h2>
+<p>When a keyboard is connected, the app only reads it and saves the keymap to a file. Edits collect in a draft, and nothing changes in the keyboard until you press "Write to the keyboard". Before writing, the app saves another copy, then writes only the keys that changed and compares the result.</p>
+
+<h2>Which keyboards it fits</h2>
+<div class="wide"><table>
+<thead><tr><th>Keyboard</th><th>App</th><th>Fidoo firmware</th></tr></thead>
+<tbody>
+<tr><th>CIDOO QK61 V2</th><td>tested on a real keyboard</td><td>yes, trial build</td></tr>
+<tr><th>CIDOO QK61 (V1)</th><td>made from CIDOO's files, owners have not confirmed it yet</td><td>no</td></tr>
+<tr><th>CIDOO QK75</th><td>made from CIDOO's files, owners have not confirmed it yet</td><td>no</td></tr>
+</tbody>
+</table></div>
+<p>If you have a QK61 V1 or a QK75, please <a href="{repo}/issues">tell us</a> whether everything works.</p>
