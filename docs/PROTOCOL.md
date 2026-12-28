@@ -51,9 +51,11 @@ The dongle `36B0:3002` has an interface with usage page `FF60` too, but nothing 
 
 Two things do get through: the lamps of the three locks on the way to the keyboard, and media keys on the way back. So the packets travel in them. The firmware has done so since version 2 of this protocol.
 
+"Lamps" means the state of the lamps that the computer sends, not the LEDs themselves: the firmware takes this state from the wireless module and reads the message in its changes. The LEDs do not flicker during a talk, and the locks of the computer stay as they are.
+
 ### To the keyboard
 
-Num Lock is bit 0 of the lamps, Caps Lock bit 1 and Scroll Lock bit 2. Only changes count. Three lamps can change in seven ways, so every change is a digit from 0 to 6: the lamps that change, as a number, minus one.
+Num Lock is bit 0 of the lamps, Caps Lock bit 1 and Scroll Lock bit 2. Only changes count. Three lamps can change in seven ways, so every change is a digit from 0 to 6: the lamps that change, as a number, minus one. The eighth way would be no change at all, and there is no clock that would let the keyboard notice it.
 
 1. A change of all three lamps at once begins a message. A keyboard at rest looks at the lamps every 120 ms, during a talk every 4 ms.
 2. The message is the length of the packet without the zeros at its end, these bytes, and a checksum over both. It is filled up with a zero to an even number of bytes.
