@@ -3,6 +3,7 @@
 A replacement for the factory firmware of the CIDOO QK61 V2. It is the [open QMK port](https://github.com/aliveoutside/qmk_firmware) for this keyboard plus one file, [`qk61/fidoo.c`](qk61/fidoo.c), and the light engine from [`light/`](../light). It adds:
 
 - 56 light modes for the keys and 22 for the indicator, next to the 45 and 5 of the factory;
+- games on the keys: W, A, S and D steer the snake, ping-pong, the falling blocks, the chase and the highway;
 - eight drawings, painted key by key, with eight kinds of motion;
 - all settings through the 2.4 GHz dongle, without a cable. The dongle passes no data, so [they travel in the lamps of the locks and in media keys](../docs/PROTOCOL.md#through-the-dongle);
 - the battery level in percent;

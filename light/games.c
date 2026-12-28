@@ -182,7 +182,7 @@ const light_mode light_pong = {pong, pong_step, steer, 20};
  * Every nibble of a shape is a row, every bit of it a column. */
 static const uint16_t shapes[19] = {0x000F, 0x1111, 0x0033, 0x0027, 0x0072, 0x0131, 0x0232, 0x0036, 0x0231, 0x0063,
                                     0x0132, 0x0074, 0x0017, 0x0223, 0x0311, 0x0071, 0x0047, 0x0113, 0x0322};
-static const uint8_t  kinds[8]   = {0, 2, 3, 7, 9, 11, 15, 19}, paints[7] = {128, 40, 205, 85, 1, 18, 165};
+static const uint8_t  kinds[8]   = {0, 2, 3, 7, 9, 11, 15, 19};
 
 /* Whether a shape has a part there. Behind its lower edge and to its sides there is none. */
 static bool block_part(int shape, int row, int col) { return !((row | col) & ~3) && (shapes[shape] >> (row * 4 + col) & 1); }
@@ -217,7 +217,7 @@ static void block_next(light_state *s) {
     }
     s->n[1] = light_pick(s, rows - 2);
     s->n[2] = cols;
-    s->n[4] = paints[kind];
+    s->n[4] = kind * 36 + 1; /* 0 is an empty cell */
     if (!block_fits(s, s->n[0], s->n[1], cols)) s->n[1] = s->n[3];
 }
 static void blocks_step(light_state *s) {
@@ -312,18 +312,17 @@ static void chase_step(light_state *s) {
     walk(s, best);
     s->cells[CELL(s->n[0], s->n[1])] = 1;
     for (int n = 0; n < 2; n++) {
-        light_dot *d = &s->dots[n];
-        /* They are slower than he is, and they come from both sides of a corner. */
-        for (int turn = 0; turn < 2; turn++) {
-            int down = s->n[0] - d->x, right = s->n[1] - d->y;
-            if (!(down | right)) s->n[5] = 8;
-            if (turn || light_random(s) < 100) continue;
+        light_dot *d    = &s->dots[n];
+        int        down = s->n[0] - d->x, right = s->n[1] - d->y;
+        /* They are slower than he is, and one that he has run into stays where it is. */
+        if (light_random(s) >= 100) {
             if (down && (!right || light_random(s) & 1)) {
                 d->x += light_limit(down, 1);
             } else {
                 d->y += light_limit(right, 1);
             }
         }
+        if (d->x == s->n[0] && d->y == s->n[1]) s->n[5] = 8;
     }
     for (int i = 0; i < s->board->keys; i++) left += !light_cell(s->cells, &s->board->spots[i]);
     if (!left) s->n[5] = 8;
@@ -332,7 +331,7 @@ static ink chase(light_state *s, spot k, int i) {
     if (k->row == s->n[0] && k->from <= s->n[1] && k->to >= s->n[1]) return light_hsv(s->n[5] & 1 ? 0 : 38, 240, 255);
     for (int n = 0; n < 2; n++) {
         const light_dot *d = &s->dots[n];
-        if (k->row == d->x && k->from <= d->y && k->to >= d->y) return light_hsv(n ? 228 : 0, 245, 235);
+        if (k->row == d->x && k->from <= d->y && k->to >= d->y) return light_hsv(n * 228, 245, 235);
     }
     return light_cell(s->cells, k) ? light_hsv(165, 240, 7) : light_hsv(28, 90, 42);
 }

@@ -1,10 +1,10 @@
 **Новое в 0.1.7: в подсветку можно играть, а эквалайзер слышит музыку.**
 
-- **Игры на клавишах.** Змейка, пинг-понг, падающие блоки, погоня и трасса: выберите режим и нажмите «Играть». Управляют W, A, S, D или стрелки, программа считает очки и помнит рекорд.
+- **Игры на клавишах.** Змейка, пинг-понг, падающие блоки, погоня и трасса теперь слушаются W, A, S, D. Игра живёт в самой клавиатуре: программа не нужна, кабель тоже. Если девять секунд не трогать эти клавиши, режим снова играет сам.
 - **Эквалайзер под звук компьютера.** Полосы идут под музыку, фильм или игру. Программа продолжает слушать и свёрнутой. Звук она не записывает и не отправляет, а кнопка «Не слушать» возвращает прежний режим.
 - Владельцам QK61 V2 с заводской прошивкой программа один раз скажет, что есть прошивка Fidoo.
 
-Новая прошивка для этого не нужна, хватит той, что была в 0.1.6. Игры и музыка идут на клавиатуру с прошивкой Fidoo по кабелю. Через донгл и с заводской прошивкой их видно только на экране.
+Для игр нужна новая прошивка Fidoo, программа предложит её сама. Полосы под музыку идут на клавиатуру с прошивкой Fidoo по кабелю, пока программа открыта. Через донгл и с заводской прошивкой их видно только на экране.
 
 С прошивкой Fidoo кабель для настроек не нужен: подсветка, клавиши, макросы, рисунки и пресеты меняются и через донгл.
 
@@ -35,11 +35,11 @@ Fidoo App настраивает клавиатуры CIDOO QK61 V1, QK61 V2 и 
 
 **New in 0.1.7: the lights can be played, and the equaliser hears the music.**
 
-- **Games on the keys.** Snake, ping-pong, falling blocks, the chase and the highway: choose the mode and press "Play". W, A, S, D or the arrows steer, and the app counts the points and remembers the best result.
+- **Games on the keys.** Snake, ping-pong, falling blocks, the chase and the highway: they now listen to W, A, S and D. The game lives in the keyboard itself and needs neither the app nor the cable. Nine seconds after the last of these keys the mode plays by itself again.
 - **An equaliser for the sound of the computer.** The bars follow music, a film or a game, also while the app is minimised. The app neither records nor sends the sound, and the button "Do not listen" brings the old mode back.
 - Owners of a QK61 V2 with the factory firmware are told once that there is a Fidoo firmware.
 
-No new firmware is needed for this, the one of 0.1.6 will do. Games and music reach a keyboard with the Fidoo firmware over the cable. Over the dongle and with the factory firmware they show only on the screen.
+The games need the new Fidoo firmware, and the app offers it. The bars reach a keyboard with the Fidoo firmware over the cable while the app is open. Over the dongle and with the factory firmware they follow the music only on the screen.
 
 With the Fidoo firmware no cable is needed for settings: lighting, keys, macros, drawings and presets change over the dongle too.
 
