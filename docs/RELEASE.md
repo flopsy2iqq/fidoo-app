@@ -2,6 +2,7 @@
 
 - **Игры на клавишах.** Змейка, пинг-понг, падающие блоки, погоня и трасса теперь слушаются W, A, S, D. Игра живёт в самой клавиатуре: программа не нужна, кабель тоже. Если девять секунд не трогать эти клавиши, режим снова играет сам.
 - **Эквалайзер под звук компьютера.** Полосы идут под музыку, фильм или игру. Программа продолжает слушать и свёрнутой. Звук она не записывает и не отправляет, а кнопка «Не слушать» возвращает прежний режим.
+- **Обновление одной кнопкой.** Начиная с этой версии программа сама узнаёт о новых: вверху загорается «Обновить», после нажатия она скачивает файл, заменяет себя и запускается снова. Потом предложит и новую прошивку. Версию 0.1.6 и старше в последний раз надо заменить вручную.
 - Владельцам QK61 V2 с заводской прошивкой программа один раз скажет, что есть прошивка Fidoo.
 
 Для игр нужна новая прошивка Fidoo, программа предложит её сама. Полосы под музыку идут на клавиатуру с прошивкой Fidoo по кабелю, пока программа открыта. Через донгл и с заводской прошивкой их видно только на экране.
@@ -37,6 +38,7 @@ Fidoo App настраивает клавиатуры CIDOO QK61 V1, QK61 V2 и 
 
 - **Games on the keys.** Snake, ping-pong, falling blocks, the chase and the highway: they now listen to W, A, S and D. The game lives in the keyboard itself and needs neither the app nor the cable. Nine seconds after the last of these keys the mode plays by itself again.
 - **An equaliser for the sound of the computer.** The bars follow music, a film or a game, also while the app is minimised. The app neither records nor sends the sound, and the button "Do not listen" brings the old mode back.
+- **Updates with one button.** From this version on the app hears of newer ones by itself: "Update" lights up at the top, and one click loads the file, replaces the app and starts it again. Then it offers the new firmware too. Version 0.1.6 and older have to be replaced by hand one last time.
 - Owners of a QK61 V2 with the factory firmware are told once that there is a Fidoo firmware.
 
 The games need the new Fidoo firmware, and the app offers it. The bars reach a keyboard with the Fidoo firmware over the cable while the app is open. Over the dongle and with the factory firmware they follow the music only on the screen.

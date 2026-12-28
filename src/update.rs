@@ -280,12 +280,12 @@ impl Updater {
 /// Tells the new version that it has just taken the place of an older one.
 pub const UPDATED: &str = "--updated";
 
-/// Removes the older version, which may need a moment to end.
+/// Removes what an update has left behind. The older version may need a moment to end.
 pub fn tidy() {
-    let Ok(old) = std::env::current_exe().map(|exe| beside(&exe, ".old")) else { return };
+    let Some(old) = page().and(std::env::current_exe().ok()).map(|exe| beside(&exe, ".old")).filter(|o| o.exists()) else { return };
     std::thread::spawn(move || {
         for _ in 0..40 {
-            if !old.exists() || std::fs::remove_file(&old).is_ok() {
+            if std::fs::remove_file(&old).is_ok() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(500));

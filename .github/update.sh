@@ -21,6 +21,7 @@ mkdir "$work/page" "$work/app"
 touch src/main.rs
 cargo build -q --locked
 cp "$CARGO_TARGET_DIR/debug/fidoo$end" "$work/app/my fidoo$end"
+cp "$CARGO_TARGET_DIR/debug/fidoo$end" "$work/first"
 sed -i.before "s/^version = \"$own\"/version = \"9.9.9\"/" Cargo.toml
 touch src/main.rs
 cargo build -q
@@ -49,3 +50,34 @@ is --update "updated to 9.9.9"
 is --version 9.9.9
 is --update "9.9.9 is the latest version"
 ls -l app
+
+# Now with a window and a click on the button. Only where there is a screen that exists in memory.
+command -v xvfb-run && command -v xdotool || exit 0
+cp first app/fidoo
+cat > click.sh <<'END'
+HOME=$PWD app/fidoo --lang en --small &
+for n in $(seq 1 30); do
+  sleep 1
+  id=$(xdotool search --name "^Fidoo App$" | head -1) || continue
+  [ -n "$id" ] && break
+done
+sleep 6
+import -window root before.png
+# The button stands where nothing else can be clicked.
+for x in 800 780 760 740; do
+  xdotool mousemove --window "$id" $x 31 sleep 0.3 click 1
+  sleep 0.5
+done
+for n in $(seq 1 40); do
+  sleep 1
+  if pgrep -f "app/fidoo .*--updated" > /dev/null; then
+    sleep 4
+    import -window root after.png
+    pgrep -f "app/fidoo .*--updated" > /dev/null && [ "$(app/fidoo --version)" = 9.9.9 ] && exec pkill -f "app/fidoo .*--updated"
+  fi
+done
+echo "the new version has not started"
+exit 1
+END
+xvfb-run -s "-screen 0 1400x1000x24" timeout 120 sh click.sh
+echo "the click has worked"

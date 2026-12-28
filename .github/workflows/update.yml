@@ -24,4 +24,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup update stable --no-self-update && rustup default stable
+      - name: A screen that exists only in memory
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends xvfb xauth xdotool imagemagick libgl1-mesa-dri libglx-mesa0 libegl1 libxkbcommon-x11-0
       - run: sh .github/update.sh trial
+      - if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pictures
+          path: trial/*.png
+          if-no-files-found: ignore

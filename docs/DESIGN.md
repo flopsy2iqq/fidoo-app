@@ -27,6 +27,7 @@
 | `preset.rs`, `ui/presets.rs` | Everything about a keyboard under one name |
 | `macros.rs` | Macro steps and their byte format |
 | `effects.rs` | On-screen version of the light effects |
+| `update.rs` | Looks for a newer release of the app and puts it in the place of the running one |
 | `firmware.rs` | Download and check of the factory's firmware and of Fidoo's |
 | `loader.rs` | Finds the drive of the loader on Windows and Linux and puts the file there |
 | `access.rs` | The rule of udev that lets the app in on Linux |
@@ -38,6 +39,10 @@
 The window never waits for the keyboard. It sends an `Order` to the worker and gets an `Event` back.
 
 Light and drawings reach the keyboard as soon as they change. Keys and macros wait in the draft for the button. Behind the dongle the keyboard may be asleep: then the newest order of each kind waits until it answers again. The app never replaces or deletes a drawing here with one from the keyboard, it only fills empty places.
+
+### Updates
+
+`releases/latest` on GitHub leads to an address with the number of the newest version, so nothing but one request for a page goes out. After the click the app loads the file of its system next to itself, compares it with `SHA256SUMS.txt` of the release, and asks it for its version (`--version`), which shows that it starts here. Then the files change their names. Windows does not let go of a running program, so the old file is called `.old` until the next start. Only builds that know the checksum of their firmware, that is those of a release, look for updates. `.github/update.sh` lets a real build replace itself, on Windows and on Linux.
 
 ### Games
 

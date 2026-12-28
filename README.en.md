@@ -47,6 +47,8 @@ No keyboard at hand? Any model can be opened as an example from the first screen
 
 ![Installing the firmware](docs/install.en.png)
 
+**Updates.** When there is a new version, an "Update" button lights up at the top. The app loads the file, compares its checksum, takes the place of the old one and starts again, and then offers the new firmware as well if there is one. It asks GitHub for the number of the latest version every six hours; the About page can switch this off.
+
 ## Your keymap is safe
 
 When a keyboard is connected, Fidoo only reads it, and on the first connection it also saves the keymap to a file. Edits collect in a draft, and nothing changes in the keyboard until you press "Write to the keyboard".
