@@ -9,11 +9,13 @@ python=python3
 $python -c "" 2>/dev/null || python=python
 own=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 case "$(uname)" in
-  Linux) end= name=fidoo-app-linux-x64 ;;
+  Linux)
+    end= name=fidoo-app-linux-x64
+    # Debug information lies in the file itself here and makes it larger than the app is ready to load.
+    export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols CARGO_PROFILE_DEV_OPT_LEVEL=1
+    ;;
   *) end=.exe name=fidoo-app-windows-x64.exe ;;
 esac
-# Without the debug information the files are about as large as those of a release.
-export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=debuginfo
 export FIDOO_PAGE=http://127.0.0.1:8123 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/update}"
 
 git archive HEAD | (mkdir "$work/source" && tar -xf - -C "$work/source")
@@ -28,7 +30,7 @@ sed -i.before "s/^version = \"$own\"/version = \"9.9.9\"/" Cargo.toml
 touch src/main.rs
 cargo build -q
 cp "$CARGO_TARGET_DIR/debug/fidoo$end" "$work/page/$name"
-(cd "$work/page" && sha256sum "$name" > SHA256SUMS.txt)
+(cd "$work/page" && sha256sum "$name" > SHA256SUMS.txt && ls -l)
 cd "$work"
 
 $python "$OLDPWD/.github/page.py" "$work/page" 9.9.9 8123 &
