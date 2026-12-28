@@ -19,6 +19,7 @@ use crate::ui::{
     install::{Install, Kind, Stage},
     keyboard, keys::KeysPage, keys::usb_code, light::LightPage, macros::MacroPage, presets::PresetPage, window,
 };
+use crate::update::{State, Updater};
 use crate::via::{Fidoo, channel};
 use crate::worker::{self, Event, Example, Order, Trouble, Worker};
 use eframe::egui::{self, Frame, Id, Label, Margin, Panel, Rect, RichText, Stroke, StrokeKind, Ui, vec2};
@@ -294,6 +295,7 @@ pub struct App {
     save_files: Option<Instant>,
     kept_edits: Edits,
     shot: Option<(Shot, u32)>,
+    pub update: Updater,
 }
 
 impl App {
@@ -318,6 +320,7 @@ impl App {
             down: vec![],
             wave: f64::NEG_INFINITY,
             shot: shot.map(|s| (s, 0)),
+            update: Updater::new(),
             link: Link::Nothing,
             light: Default::default(),
             keys: Default::default(),
@@ -815,13 +818,15 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         window::handle(ui, ui.max_rect().expand2(vec2(24.0, 0.0)));
-        let narrow = ui.available_width() < 1120.0;
+        let news = self.update.state != State::Quiet;
+        let narrow = news || ui.available_width() < 1120.0;
+        let tight = news && ui.available_width() < 1120.0;
         ui.horizontal_centered(|ui| {
             sign(ui, 28.0, self.pressed(ui.ctx()));
             ui.add_space(2.0);
             ui.label(RichText::new("Fidoo App").font(strong(16.0)));
-            ui.add_space(if narrow { 20.0 } else { 30.0 });
-            ui.spacing_mut().item_spacing.x = if narrow { 18.0 } else { 26.0 };
+            ui.add_space(if tight { 12.0 } else if narrow { 20.0 } else { 30.0 });
+            ui.spacing_mut().item_spacing.x = if tight { 13.0 } else if narrow { 18.0 } else { 26.0 };
             let pages = [
                 (Page::Light, tr("Подсветка", "Lighting")),
                 (Page::Keys, tr("Клавиши", "Keys")),
@@ -844,8 +849,52 @@ impl App {
                 window::buttons(ui);
                 ui.add_space(16.0);
                 self.status(ui, narrow);
+                if news {
+                    ui.add_space(6.0);
+                    self.update_button(ui);
+                }
             });
         });
+    }
+
+    /// Nothing may be cut off when the app starts anew.
+    fn is_busy(&self) -> bool {
+        self.writing || self.device.install.is_some()
+    }
+
+    fn tend_update(&mut self, ctx: &egui::Context) {
+        if self.shot.is_some() {
+            return;
+        }
+        if let Some((words, bad)) = self.update.tend(ctx, !self.settings.alone) {
+            self.say(&words, bad);
+        }
+        if self.update.state == State::Ready && !self.is_busy() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Glows while there is a newer version of the app, and then tells how much of it is here.
+    pub fn update_button(&mut self, ui: &mut Ui) {
+        match self.update.state {
+            State::Quiet => {}
+            State::Newer(version) => {
+                let under = ui.painter().add(egui::Shape::Noop);
+                let r = primary(ui, tr("Обновить", "Update"));
+                ui.painter().set(under, glow(ui.ctx(), r.rect));
+                let words = format!("{} {version}", tr("Вышла Fidoo App", "There is Fidoo App"));
+                if r.on_hover_text(words).clicked() {
+                    self.update.load(ui.ctx());
+                }
+            }
+            State::Loading(part) => {
+                ui.label(RichText::new(format!("{part}%")).font(strong(14.0)));
+                ui.add(egui::Spinner::new().size(16.0));
+            }
+            State::Ready => {
+                ui.add(egui::Spinner::new().size(16.0));
+            }
+        }
     }
 
     /// The key in the sign goes down together with the real ones. From 0 to 1.
@@ -859,13 +908,16 @@ impl App {
         let name = self.work.as_ref().map_or("", |w| w.board.name);
         let name = if narrow { name.trim_start_matches("CIDOO ") } else { name };
         let fidoo = self.work.as_ref().and_then(|w| w.draft.base().fidoo);
-        if let (true, Some(f)) = (self.link.works(), fidoo) {
+        // In a small window a newer version of the app needs the room.
+        let news = self.update.state != State::Quiet;
+        if let (true, Some(f)) = (self.link.works() && !(news && self.demo.is_some()), fidoo) {
             battery(ui, f.battery, f.charging);
             ui.add_space(6.0);
         }
         if self.demo.is_some() && self.shot.is_none() {
             // Everybody knows what is connected here, and the way out needs the room.
-            if link(ui, tr("Выйти из примера", "Leave the example")).clicked() {
+            let words = if news { tr("Выйти", "Leave") } else { tr("Выйти из примера", "Leave the example") };
+            if link(ui, words).clicked() {
                 self.switch(ui.ctx(), None);
             }
             return;
@@ -877,7 +929,9 @@ impl App {
             Link::Dongle => tr("Через донгл", "Over the dongle"),
             Link::Nothing => tr("Не подключена", "Not connected"),
         };
-        ui.label(RichText::new(text).color(MUTED));
+        if !news || !self.link.works() || ui.available_width() > 180.0 {
+            ui.label(RichText::new(text).color(MUTED));
+        }
         // A small lamp: lit on the cable, an outline over the dongle, dark without a keyboard.
         let (rect, _) = ui.allocate_exact_size(square(8.0), egui::Sense::hover());
         let lit = switch(ui.ctx(), Id::unique("lamp"), self.link.works(), 0.4);
@@ -890,7 +944,9 @@ impl App {
     fn switch(&mut self, ctx: &egui::Context, demo: Option<Example>) {
         self.finish();
         let store = if demo.is_some() { demo_store() } else { Store::open() };
+        let update = std::mem::replace(&mut self.update, Updater::of(None, None));
         *self = App::new(ctx, store, demo, None);
+        self.update = update;
     }
 
     fn welcome(&mut self, ui: &mut Ui) {
@@ -1335,6 +1391,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.finish();
+        self.update.hand_over();
     }
 }
 
@@ -1390,6 +1447,7 @@ impl App {
         self.listen_to_loader(&ctx);
         self.listen_to_worker(&ctx);
         self.watch_keys(&ctx);
+        self.tend_update(&ctx);
         self.contents(ui, &ctx);
         window::edges(ui);
         // Half a firmware is none, and the loader would have to be opened once more.
@@ -1453,6 +1511,23 @@ impl App {
         }
         self.work = Some(work);
     }
+}
+
+/// A light around a button that swells up now and then.
+fn glow(ctx: &egui::Context, rect: Rect) -> egui::Shape {
+    const EVERY: f32 = 3.0;
+    const SWELLS: f32 = 1.4;
+    let t = (ctx.input(|i| i.time) % EVERY as f64) as f32;
+    let part = if motion::is_calm() || t > SWELLS { 0.0 } else { (t / SWELLS * std::f32::consts::PI).sin() };
+    if !motion::is_calm() {
+        if t > SWELLS {
+            ctx.request_repaint_after(Duration::from_secs_f32(EVERY - t));
+        } else {
+            animate(ctx);
+        }
+    }
+    let color = TEXT.gamma_multiply(0.22 + 0.3 * part);
+    egui::Shadow { offset: [0, 0], blur: 14 + (8.0 * part) as u8, spread: 0, color }.as_shape(rect, 6).into()
 }
 
 /// Ctrl and a digit, counted from zero.

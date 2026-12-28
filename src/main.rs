@@ -20,6 +20,7 @@ mod sound;
 mod stage;
 mod store;
 mod ui;
+mod update;
 mod via;
 mod worker;
 
@@ -34,6 +35,19 @@ const SMALLEST: [f32; 2] = [1080.0, 700.0];
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    // A running version asks a new one for this before it steps aside.
+    if args.iter().any(|a| a == "--version") {
+        println!("{}", update::Version::own());
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--update") {
+        let done = update::by_hand();
+        println!("{}", done.as_ref().unwrap_or_else(|e| e));
+        std::process::exit(done.is_err() as i32);
+    }
+    if args.iter().any(|a| a == update::UPDATED) {
+        update::tidy();
+    }
     let after = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str);
     let fidoo = args.iter().any(|a| a == "--fidoo");
     let demo = after("--demo").and_then(Board::by_id).map(|model| Example { model, fidoo });

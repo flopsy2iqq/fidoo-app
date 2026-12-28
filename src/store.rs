@@ -33,6 +33,8 @@ pub struct Settings {
     pub offered: bool,
     /// The equaliser does not listen to the computer.
     pub deaf: bool,
+    /// The app does not look for newer versions of itself.
+    pub alone: bool,
 }
 
 /// What the app has pushed aside in the keyboard to play a light itself. It is on the disk in case the app or the

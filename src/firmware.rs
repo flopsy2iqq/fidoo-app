@@ -34,7 +34,7 @@ pub struct Image {
     file: &'static str,
 }
 
-fn sha(data: &[u8]) -> String {
+pub fn sha(data: &[u8]) -> String {
     Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -115,14 +115,20 @@ pub fn way_back(dir: &Path) -> Result<PathBuf, String> {
     newer.fetch(dir).or_else(|_| older.fetch(dir))
 }
 
-fn download(url: &str) -> Result<Vec<u8>, String> {
+/// Fetches files from the web. A slow connection may take its time, but a silent one is given up.
+pub fn agent(follow: bool) -> ureq::Agent {
     // The aws-lc provider needs a C toolchain with an assembler, ring builds everywhere.
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(provider).build();
-    let agent: ureq::Agent =
-        ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(Duration::from_secs(60))).build().into();
-    let mut reply = agent.get(url).call().map_err(|e| e.to_string())?;
+    let limit = Some(Duration::from_secs(20));
+    let config = ureq::Agent::config_builder().tls_config(tls).timeout_connect(limit).timeout_recv_response(limit);
+    let config = config.timeout_per_read(limit).max_redirects_will_error(follow);
+    config.max_redirects(if follow { 10 } else { 0 }).build().into()
+}
+
+fn download(url: &str) -> Result<Vec<u8>, String> {
+    let mut reply = agent(true).get(url).call().map_err(|e| e.to_string())?;
     reply.body_mut().with_config().limit(MAX_DOWNLOAD).read_to_vec().map_err(|e| e.to_string())
 }
 

@@ -4,6 +4,7 @@ use super::motion;
 use super::theme::*;
 use crate::app::{App, open_outside};
 use crate::i18n::{is_russian, set_russian, tr};
+use crate::update::{State, Version};
 use eframe::egui::{self, RichText, Ui, vec2};
 
 const AUTHOR: &str = "flopsy2iqq";
@@ -24,6 +25,26 @@ fn plain(address: &str) -> &str {
 }
 
 impl App {
+    /// Whether the app looks for newer versions of itself.
+    fn versions(&mut self, ui: &mut Ui) {
+        ui.label(tr("Новые версии", "New versions"));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            for (name, alone) in [(tr("Искать", "Look for them"), false), (tr("Не искать", "Do not look"), true)] {
+                if toggle(ui, name, self.settings.alone == alone).clicked() {
+                    self.settings.alone = alone;
+                    self.keep_settings();
+                }
+            }
+            ui.add_space(8.0);
+            if self.update.is_looking() {
+                ui.spinner();
+            } else if self.update.state == State::Quiet && link(ui, tr("Проверить сейчас", "Look now")).clicked() {
+                self.update.look(ui.ctx(), true);
+            }
+        });
+    }
+
     pub fn about_page(&mut self, ui: &mut Ui) {
         const WIDTH: f32 = 760.0;
         let room = ui.available_size();
@@ -47,7 +68,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 ui.add_space(10.0);
                 ui.label(RichText::new("Fidoo App").font(strong(44.0)));
-                ui.label(RichText::new(format!("{} {}", tr("Версия", "Version"), env!("CARGO_PKG_VERSION"))).color(MUTED).size(15.0));
+                ui.label(RichText::new(format!("{} {}", tr("Версия", "Version"), Version::own())).color(MUTED).size(15.0));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     ui.label(RichText::new(tr("Автор", "Made by")).color(MUTED).size(15.0));
@@ -117,6 +138,10 @@ impl App {
             ui.add_space(16.0);
             ui.vertical(|ui| {
                 ui.set_width(half);
+                if self.update.is_able() {
+                    self.versions(ui);
+                    ui.add_space(8.0);
+                }
                 ui.label(tr("Построена на открытых проектах", "Built on open projects"));
                 egui::Grid::new("built-on").spacing(vec2(18.0, 4.0)).show(ui, |ui| {
                     for (name, licence, address) in BUILT_ON {

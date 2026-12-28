@@ -800,6 +800,42 @@ fn a_shortcut_that_goes_into_a_macro_does_not_switch_presets() {
     assert!(work.presets.before.is_some() && work.draft.macro_edit().is_none());
 }
 
+#[test]
+fn a_newer_version_of_the_app_lights_up_a_button() {
+    use crate::update::{State, Updater, stand_in};
+    let (mut w, store) = open_with(FIDOO, "ui-update");
+    assert!(w.query_by_label("Обновить").is_none());
+    // The file has the right checksum, but it is no program, so the old one has to stay.
+    let file = b"new".to_vec();
+    let exe = stand_in::installed("ui-update");
+    let page = stand_in::page("9.9.9", stand_in::sums(&file), file);
+    w.state_mut().as_mut().unwrap().update = Updater::of(Some(page), Some(exe.clone()));
+    wait(&mut w, |a| a.update.state != State::Quiet);
+    let example = app(&w).demo;
+    for (width, demo) in [(1080.0, example), (1160.0, example), (1080.0, None), (1160.0, None)] {
+        w.state_mut().as_mut().unwrap().demo = demo;
+        w.set_size(eframe::egui::vec2(width, 760.0));
+        settle(&mut w);
+        let button = w.get_by_label("Обновить").rect();
+        let last = w.get_by_label("О программе").rect();
+        assert!(button.left() > last.right() + 12.0, "{width}: {button:?} lies on {last:?}");
+        assert!(button.right() < w.get_by_label("Свернуть").rect().left());
+    }
+    w.state_mut().as_mut().unwrap().demo = example;
+    settle(&mut w);
+    click(&mut w, "Обновить");
+    wait(&mut w, |a| matches!(a.update.state, State::Newer(_)));
+    settle(&mut w);
+    assert!(w.query_by_label_contains("Программа не обновилась").is_some());
+    assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+
+    // Whoever does not want to hear of new versions is left alone.
+    w.state_mut().as_mut().unwrap().go(Page::About);
+    settle(&mut w);
+    click(&mut w, "Не искать");
+    wait(&mut w, |_| store.settings().alone);
+}
+
 /// Puts a light on as a click on its miniature does.
 fn light_up(w: &mut Window, id: &str) {
     let n = crate::engine::MODES.iter().position(|m| m.id == id).unwrap() as u8;
