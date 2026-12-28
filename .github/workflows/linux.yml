@@ -4,7 +4,7 @@ name: Linux
 on:
   push:
     branches: ["**"]
-    paths: [".github/workflows/linux.yml", ".github/linux.sh", ".github/loader.py", "src/**", "light/**", "Cargo.*"]
+    paths: [".github/workflows/linux.yml", ".github/linux.sh", ".github/sound.sh", ".github/loader.py", "src/**", "light/**", "Cargo.*"]
 
 permissions:
   contents: read
@@ -17,3 +17,16 @@ jobs:
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo test --locked --no-run
       - run: sh .github/linux.sh
+
+  # The equaliser listens to the computer.
+  sound:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [pulse, pipewire]
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked --no-run
+      - run: timeout 300 sh .github/sound.sh ${{ matrix.system }}

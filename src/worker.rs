@@ -8,17 +8,19 @@ use crate::engine::{Picture, Rgb};
 use crate::hid::{Finder, Found, Radio};
 use crate::lamps::Lamps;
 use crate::stage::Source;
-use crate::store::{Store, now};
+use crate::store::{Borrowed, Store, now};
 use crate::via::{Error, Fidoo, PICTURE_PART, Result, Transport, Via, changes, channel, digest, extra, value};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel as pipe};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const LOOK_EVERY: Duration = Duration::from_millis(1200);
 const OLDEST_PROTOCOL: u16 = 11;
+/// How soon to look for the next frame of a light that the app plays itself.
+const FRAME: Duration = Duration::from_millis(4);
 /// The charge is asked for in every this many quiet looks.
 const LOOKS_PER_STATE: u32 = 25;
 
@@ -46,6 +48,11 @@ pub enum Order {
     Own([Rgb; 3]),
     /// Which layer lies at the bottom: the one for the Mac or the one for Windows.
     Layer { mac: bool },
+    /// The app plays the light of the keys itself from now on. The frames come over the `Screen`, and this light is
+    /// what the keyboard gets back in the end.
+    Play(Light),
+    /// The keyboard plays its own light again.
+    Rest,
     /// Saves a backup of what is in the keyboard now.
     Backup,
     /// Restarts the keyboard into its loader.
@@ -59,6 +66,7 @@ impl Order {
         match (self, older) {
             (Light { channel: a, .. }, Light { channel: b, .. }) | (SaveLight(a), SaveLight(b)) => a == b,
             (Picture { slot: a, .. }, Picture { slot: b, .. }) => a == b,
+            (Play(_) | Rest, Play(_) | Rest) => true,
             (Sleep { .. }, Sleep { .. }) | (Text(_), Text(_)) | (Own(_), Own(_)) | (Layer { .. }, Layer { .. }) => true,
             _ => false,
         }
@@ -99,9 +107,24 @@ pub enum Event {
     Trouble(Trouble),
 }
 
+/// The newest frame of a light that the app plays itself. The keyboard skips those that it has no time for.
+#[derive(Clone, Default)]
+pub struct Screen(Arc<Mutex<Option<Vec<Rgb>>>>);
+
+impl Screen {
+    pub fn show(&self, colours: Vec<Rgb>) {
+        *self.0.lock().unwrap() = Some(colours);
+    }
+
+    fn take(&self) -> Option<Vec<Rgb>> {
+        self.0.lock().unwrap().take()
+    }
+}
+
 pub struct Worker {
     pub orders: Sender<Order>,
     pub events: Receiver<Event>,
+    pub screen: Screen,
     /// Makes a long talk through the dongle end soon and in order.
     pub closing: Arc<AtomicBool>,
 }
@@ -116,15 +139,17 @@ pub fn start(demo: Option<Example>, store: Store, wake: impl Fn() + Send + 'stat
     };
     let closing = Arc::new(AtomicBool::new(false));
     let end = closing.clone();
+    let screen = Screen::default();
+    let frames = screen.clone();
     std::thread::spawn(move || match demo {
         Some(Example { model, fidoo }) => {
             let keyboard = DemoKeyboard::new(model);
             let link = Box::new(if fidoo { keyboard.with_fidoo() } else { keyboard });
-            serve(&mut Session::new(Via::new(link), Board::new(model), store), &order_queue, &tell, || true);
+            serve(&mut Session::new(Via::new(link), Board::new(model), store), &order_queue, &frames, &tell, || true);
         }
-        None => watch(store, &order_queue, &tell, &end),
+        None => watch(store, &order_queue, &frames, &tell, &end),
     });
-    Worker { orders, events, closing }
+    Worker { orders, events, screen, closing }
 }
 
 /// How often a keyboard behind the dongle is asked before it has called. The lamps of one without the Fidoo firmware
@@ -141,7 +166,7 @@ fn refuse(times: &mut u32, dongle: bool, e: Error) -> Option<Event> {
 }
 
 /// Waits for a keyboard, serves it until it is gone, waits again.
-fn watch(store: Store, orders: &Receiver<Order>, tell: &dyn Fn(Event) -> bool, closing: &Arc<AtomicBool>) {
+fn watch(store: Store, orders: &Receiver<Order>, frames: &Screen, tell: &dyn Fn(Event) -> bool, closing: &Arc<AtomicBool>) {
     let mut finder = match Finder::new() {
         Ok(f) => f,
         Err(e) => {
@@ -204,7 +229,7 @@ fn watch(store: Store, orders: &Receiver<Order>, tell: &dyn Fn(Event) -> bool, c
             },
         };
         if let Some(mut s) = session {
-            if !serve(&mut s, orders, tell, || finder.look().is_ok_and(|f| f == found)) {
+            if !serve(&mut s, orders, frames, tell, || finder.look().is_ok_and(|f| f == found)) {
                 return;
             }
             // The same keyboard may be back already, and it needs a new session.
@@ -243,12 +268,18 @@ struct Session {
     /// Whether the firmware takes the brightness of the keys on another scale than it tells it. The first change
     /// shows it.
     bare: Option<bool>,
+    /// The app plays the light of the keys itself. The frames lie in the keyboard like a drawing, but only until the
+    /// power goes: nothing may tell it to save before all is back in its place.
+    live: Option<Borrowed>,
+    /// Channels of light to save after that.
+    due: Vec<u8>,
 }
 
 /// Returns false once the window is closed, true once the keyboard is gone.
 fn serve(
     s: &mut Session,
     orders: &Receiver<Order>,
+    frames: &Screen,
     tell: &dyn Fn(Event) -> bool,
     mut present: impl FnMut() -> bool,
 ) -> bool {
@@ -257,6 +288,7 @@ fn serve(
     let mut missed = vec![];
     let (mut known, mut told, mut asleep) = (false, false, false);
     let mut looks = 0;
+    let mut asked = Instant::now();
     loop {
         if !known {
             // A keyboard that has just been plugged in may need a moment, so a failed read is repeated.
@@ -278,10 +310,33 @@ fn serve(
             Some(o) => o,
             None => match orders.try_recv().or_else(|_| {
                 s.via.rest();
-                orders.recv_timeout(LOOK_EVERY)
+                orders.recv_timeout(if s.live.is_some() { FRAME } else { LOOK_EVERY })
             }) {
                 Ok(o) => o,
-                Err(RecvTimeoutError::Disconnected) => return false,
+                Err(RecvTimeoutError::Disconnected) => {
+                    // The note on the disk helps the next time if this fails.
+                    let _ = s.rest();
+                    return false;
+                }
+                Err(RecvTimeoutError::Timeout) if s.live.is_some() => {
+                    let shown = frames.take().map_or(Ok(()), |colours| s.frame(&colours));
+                    // To look for the keyboard takes longer than a frame, so a question takes the place of it.
+                    let state = if asked.elapsed() < LOOK_EVERY {
+                        Ok(None)
+                    } else {
+                        asked = Instant::now();
+                        s.state()
+                    };
+                    if (shown.is_err() || state.is_err()) && !present() {
+                        return true;
+                    }
+                    if let Ok(Some((f, true))) = state
+                        && !tell(Event::State(f))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
                 Err(RecvTimeoutError::Timeout) if !present() => return true,
                 Err(RecvTimeoutError::Timeout) => {
                     looks += 1;
@@ -350,6 +405,8 @@ impl Session {
             lights: [None; 2],
             pictures: Default::default(),
             bare: None,
+            live: None,
+            due: vec![],
         }
     }
 
@@ -370,15 +427,38 @@ impl Session {
                 let now = self.read()?;
                 return self.keep(&now).map(|path| Some(Event::BackedUp(path)));
             }
+            Order::SaveLight(ch) if self.live.is_some() => {
+                self.due.retain(|c| c != ch);
+                self.due.push(*ch);
+                Ok(())
+            }
             Order::SaveLight(ch) => self.via.save_light(*ch),
-            Order::Light { channel, light } => self.set_light(*channel, *light),
-            Order::Picture { slot, bytes } => self.set_picture(*slot, bytes),
+            Order::Light { channel, light } => match &mut self.live {
+                // The next frame brings the brightness along.
+                Some(l) if *channel == channel::BACKLIGHT => {
+                    l.light = *light;
+                    self.note();
+                    Ok(())
+                }
+                _ => self.set_light(*channel, *light),
+            },
+            Order::Picture { slot, bytes } => match &mut self.live {
+                Some(l) if l.slot == *slot => {
+                    l.before.clone_from(bytes);
+                    self.note();
+                    Ok(())
+                }
+                _ => self.set_picture(*slot, bytes),
+            },
+            Order::Play(light) => self.play(*light),
+            Order::Rest => self.rest(),
             Order::Sleep { dark, sleep } => self.via.set_extra(extra::SLEEP, &[*dark, *sleep]),
             Order::Text(glyphs) => self.via.set_text(glyphs),
             Order::Own(colours) => self.via.set_own(*colours),
             // The first builds of the firmware do not know this one.
             Order::Layer { mac } => optional(self.via.set_extra(extra::LAYER, &[*mac as u8])).map(drop),
-            Order::Loader => self.via.open_loader(),
+            // The keyboard saves everything before it restarts.
+            Order::Loader => self.rest().and_then(|()| self.via.open_loader()),
         };
         done.map(|()| None).map_err(Trouble::Link)
     }
@@ -387,11 +467,125 @@ impl Session {
     fn state(&mut self) -> Result<Option<(Fidoo, bool)>> {
         let Some(mut now) = self.fidoo else { return Ok(None) };
         self.via.state(&mut now)?;
+        self.hide(&mut now);
         let news = self.fidoo.replace(now) != Some(now);
         Ok(Some((now, news)))
     }
 
+    /// Finds a place for the frames. The first of them changes the light.
+    fn play(&mut self, light: Light) -> Result<()> {
+        if let Some(l) = &mut self.live {
+            l.light = light;
+            self.note();
+            return Ok(());
+        }
+        let Some(places) = self.fidoo.map(|f| f.slots.min(SLOTS as u8)).filter(|n| *n > 0 && !self.radio) else { return Ok(()) };
+        let is_free = |n: &u8| self.pictures[*n as usize].as_ref().is_some_and(Vec::is_empty);
+        let slot = (0..places).rev().find(is_free).unwrap_or(places - 1);
+        let before = match &self.pictures[slot as usize] {
+            Some(p) => p.clone(),
+            None => self.via.picture(slot, self.picture_size())?,
+        };
+        self.live = Some(Borrowed { slot, before, light });
+        self.note();
+        Ok(())
+    }
+
+    fn picture_size(&self) -> usize {
+        Picture::default().bytes(self.board.keys.len()).len()
+    }
+
+    /// Writes down what has to go back into its place.
+    fn note(&self) {
+        if let Some(l) = &self.live {
+            // Without the note the frames still betray themselves, only the light from before is not known then.
+            let _ = self.store.borrow(self.board.id, l);
+        }
+    }
+
+    fn frame(&mut self, colours: &[Rgb]) -> Result<()> {
+        let Some(l) = self.live.as_ref().filter(|_| colours.len() == self.board.keys.len()) else { return Ok(()) };
+        let (slot, light) = (l.slot, Light { effect: Source::Drawing(l.slot).number(), ..l.light });
+        self.set_picture(slot, &Picture::live(colours))?;
+        self.set_light(channel::BACKLIGHT, light)
+    }
+
+    fn rest(&mut self) -> Result<()> {
+        let Some(Borrowed { slot, before, light }) = self.live.clone() else { return Ok(()) };
+        self.set_light(channel::BACKLIGHT, light)?;
+        self.set_picture(slot, &before)?;
+        self.live = None;
+        self.store.give_back(self.board.id);
+        // The keyboard's own keys for the light make it save too, and then it has kept a frame.
+        self.due.push(channel::FIDOO);
+        std::mem::take(&mut self.due).into_iter().try_for_each(|ch| self.via.save_light(ch))
+    }
+
+    /// Puts back what was left behind when the app or the cable was gone in the middle of a game.
+    fn tidy(&mut self) -> Result<()> {
+        let note = self.store.borrowed(self.board.id);
+        // Every question through the dongle takes a while.
+        if self.radio && note.is_none() {
+            return Ok(());
+        }
+        let fidoo = match self.fidoo {
+            Some(f) => f,
+            None => match self.via.hello() {
+                Ok(f) => f,
+                Err(Error::Unsupported) => {
+                    self.store.give_back(self.board.id);
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            },
+        };
+        let radio = self.radio;
+        for slot in (0..fidoo.slots.min(SLOTS as u8)).filter(|n| fidoo.drawn >> n & 1 == 1) {
+            let note = note.as_ref().filter(|n| n.slot == slot);
+            if radio && note.is_none() || !Picture::is_live(&self.via.picture(slot, Picture::HEAD)?) {
+                continue;
+            }
+            let now = self.light(channel::BACKLIGHT)?;
+            if now.effect == Source::Drawing(slot).number() {
+                self.set_light(channel::BACKLIGHT, note.map_or(Light { effect: Source::Factory(1).number(), ..now }, |n| n.light))?;
+            }
+            self.set_picture(slot, note.map_or(&[], |n| &n.before))?;
+            self.via.save_light(channel::FIDOO)?;
+            self.fresh = false;
+        }
+        self.store.give_back(self.board.id);
+        Ok(())
+    }
+
+    /// Nobody outside has to know which place the frames have borrowed.
+    fn hide(&self, f: &mut Fidoo) {
+        if let Some(l) = &self.live {
+            f.drawn = f.drawn & !(1 << l.slot) | (!l.before.is_empty() as u8) << l.slot;
+        }
+    }
+
     fn read(&mut self) -> Outcome<Snapshot> {
+        if self.live.is_none() {
+            match self.tidy() {
+                // Old firmware may keep quiet about things it does not know.
+                Err(Error::Silent) if !self.radio => {}
+                done => done.map_err(Trouble::Link)?,
+            }
+        }
+        let mut s = self.look()?;
+        if let Some(l) = &self.live {
+            s.light = Some(l.light);
+            if let Some(p) = s.pictures.get_mut(l.slot as usize) {
+                p.clone_from(&l.before);
+            }
+            if let Some(f) = &mut s.fidoo {
+                self.hide(f);
+            }
+        }
+        Ok(s)
+    }
+
+    fn look(&mut self) -> Outcome<Snapshot> {
         if self.radio
             && let Some(s) = self.recall().map_err(Trouble::Link)?
         {
@@ -467,7 +661,7 @@ impl Session {
     /// The drawings in the keyboard. It takes a while to read one, so only those are read that are not known yet.
     fn all_pictures(&mut self) -> Result<Vec<Vec<u8>>> {
         let Some(fidoo) = self.fidoo else { return Ok(vec![]) };
-        let size = Picture::default().bytes(self.board.keys.len()).len();
+        let size = self.picture_size();
         let mut all = vec![];
         for (slot, known) in (0..fidoo.slots).zip(&mut self.pictures) {
             let empty = fidoo.drawn >> slot & 1 == 0;
@@ -722,6 +916,149 @@ mod tests {
         assert_eq!((second.picture(0).len(), second.picture(5).len(), second.picture(6).len()), (196, 0, 0));
     }
 
+    /// How many frames of a game a real keyboard on the cable could show in a second. It only asks, and an answer takes
+    /// as long as the news of a change does.
+    #[test]
+    #[ignore]
+    fn how_fast_the_real_keyboard_answers() {
+        let mut finder = Finder::new().unwrap();
+        let Found::Cable { model, path, .. } = finder.look().unwrap() else { panic!("no keyboard on the cable") };
+        let mut via = Via::new(Box::new(finder.open(&path).unwrap()));
+        let mut f = via.hello().unwrap();
+        let mut times: Vec<f32> = (0..400)
+            .map(|_| {
+                let start = Instant::now();
+                via.state(&mut f).unwrap();
+                start.elapsed().as_secs_f32() * 1000.0
+            })
+            .collect();
+        times.sort_by(f32::total_cmp);
+        let whole = Picture::default().bytes(Board::new(model).keys.len()).len().div_ceil(PICTURE_PART) as f32;
+        let mean = times.iter().sum::<f32>() / times.len() as f32;
+        println!("{:.2} ms, half {:.2}, the slowest {:.2}, {:.0} whole frames in a second", mean, times[200], times[399], 1000.0 / mean / whole);
+    }
+
+    const SNAKE: Light = Light { effect: 137, brightness: 200, speed: 112, hue: 88, sat: 245 };
+
+    /// A keyboard with the Fidoo firmware that shows the snake, and a session on the cable that has read it.
+    fn playing(name: &str) -> (Session, DemoKeyboard) {
+        let demo = DemoKeyboard::new(Model::Qk61V2).with_fidoo();
+        let mut s = Session::new(Via::new(Box::new(demo.clone())), Board::new(Model::Qk61V2), temporary(name));
+        s.read().unwrap();
+        s.obey(&Order::Light { channel: channel::BACKLIGHT, light: SNAKE }).unwrap();
+        (s, demo)
+    }
+
+    fn effect(demo: &DemoKeyboard) -> u8 {
+        demo.memory.lock().unwrap().light[3 * 4 + 1][0]
+    }
+
+    #[test]
+    fn a_light_of_the_app_leaves_nothing_behind() {
+        let (mut s, demo) = playing("live");
+        let before = s.read().unwrap();
+        s.obey(&Order::Play(SNAKE)).unwrap();
+        assert_eq!(effect(&demo), 137, "it changes with the first frame");
+        s.frame(&[[1, 2, 3]; 61]).unwrap();
+        s.frame(&[[9; 3]; 61]).unwrap();
+        assert_eq!(effect(&demo), 207, "the last free place");
+        assert_eq!(demo.memory.lock().unwrap().pictures[7], Picture::live(&[[9; 3]; 61]));
+
+        // Nobody else gets to see it, and nothing is saved.
+        assert_eq!(s.read().unwrap(), Snapshot { date: s.read().unwrap().date, ..before.clone() });
+        assert!(s.state().unwrap().is_none_or(|(f, _)| f.drawn == 0));
+        s.write(&[(Place { layer: 1, spot: Spot::Cell(20) }, 0x1234)], None, false).unwrap();
+        s.obey(&Order::SaveLight(channel::LAMP)).unwrap();
+        assert_eq!(demo.memory.lock().unwrap().saves, 0);
+
+        // The brightness changes on the way, and a drawing of the user goes to the very place that is borrowed.
+        let light = Light { brightness: 90, ..SNAKE };
+        s.obey(&Order::Light { channel: channel::BACKLIGHT, light }).unwrap();
+        s.obey(&Order::Picture { slot: 7, bytes: vec![5; 196] }).unwrap();
+        s.frame(&[[8; 3]; 61]).unwrap();
+        assert_eq!((effect(&demo), demo.memory.lock().unwrap().light[3 * 4][0]), (207, 90));
+
+        s.obey(&Order::Rest).unwrap();
+        let now = s.read().unwrap();
+        assert_eq!((now.light, effect(&demo)), (Some(light), 137));
+        assert_eq!(demo.memory.lock().unwrap().pictures[7], [5; 196]);
+        assert_eq!(demo.memory.lock().unwrap().saves, 2, "the indicator, and what the keyboard may have saved itself");
+        assert!(s.store.borrowed("qk61-v2").is_none());
+        s.frame(&[[7; 3]; 61]).unwrap();
+        assert_eq!(effect(&demo), 137, "a late frame changes nothing");
+    }
+
+    #[test]
+    fn a_full_keyboard_gets_its_drawing_back() {
+        let (mut s, demo) = playing("live-full");
+        let all: Vec<Vec<u8>> = (1..=8).map(|n| vec![n; 196]).collect();
+        demo.memory.lock().unwrap().pictures.clone_from(&all);
+        s.pictures = Default::default();
+        s.obey(&Order::Play(SNAKE)).unwrap();
+        s.frame(&[[9; 3]; 61]).unwrap();
+        assert_ne!(demo.memory.lock().unwrap().pictures, all);
+        assert_eq!(s.read().unwrap().pictures, all);
+        s.obey(&Order::Rest).unwrap();
+        assert_eq!(demo.memory.lock().unwrap().pictures, all);
+    }
+
+    /// The app has crashed or the cable was pulled in the middle of a game.
+    #[test]
+    fn what_was_left_behind_is_cleaned_up_the_next_time() {
+        let (mut s, demo) = playing("live-crash");
+        demo.memory.lock().unwrap().pictures[2] = vec![3; 196];
+        s.obey(&Order::Play(SNAKE)).unwrap();
+        s.frame(&[[9; 3]; 61]).unwrap();
+        let again = |store: Store| Session::new(Via::new(Box::new(demo.clone())), Board::new(Model::Qk61V2), store);
+        let mut next = again(s.store.clone());
+        let seen = next.read().unwrap();
+        assert_eq!((seen.light, effect(&demo)), (Some(SNAKE), 137));
+        assert_eq!((seen.picture(7).len(), seen.picture(2).len()), (0, 196));
+        assert!(next.store.borrowed("qk61-v2").is_none());
+
+        // On another computer nobody knows what light there was.
+        s.obey(&Order::Play(SNAKE)).unwrap();
+        s.pictures = Default::default();
+        s.lights = [None; 2];
+        s.frame(&[[9; 3]; 61]).unwrap();
+        let seen = again(temporary("live-elsewhere")).read().unwrap();
+        assert_eq!((seen.light.map(|l| l.effect), seen.picture(7).len(), seen.picture(2).len()), (Some(1), 0, 196));
+    }
+
+    #[test]
+    fn an_old_note_does_not_cost_a_drawing() {
+        let (mut s, demo) = playing("live-note");
+        s.store.borrow("qk61-v2", &Borrowed { slot: 7, before: vec![], light: SNAKE }).unwrap();
+        // Meanwhile the user has painted something there with another computer.
+        demo.memory.lock().unwrap().pictures[7] = vec![3; 196];
+        s.pictures = Default::default();
+        assert_eq!(s.read().unwrap().picture(7), [3; 196]);
+        assert!(s.store.borrowed("qk61-v2").is_none());
+    }
+
+    #[test]
+    fn frames_reach_the_keyboard_until_the_window_closes() {
+        let (mut s, demo) = playing("live-serve");
+        let (orders, queue) = pipe();
+        let (sink, _events) = pipe();
+        let screen = Screen::default();
+        let frames = screen.clone();
+        let served = std::thread::spawn(move || serve(&mut s, &queue, &frames, &|e| sink.send(e).is_ok(), || true));
+        orders.send(Order::Play(SNAKE)).unwrap();
+        for n in 1..=20 {
+            screen.show(vec![[n; 3]; 61]);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let limit = Instant::now() + Duration::from_secs(10);
+        while demo.memory.lock().unwrap().pictures[7] != Picture::live(&[[20; 3]; 61]) {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(orders);
+        assert!(!served.join().unwrap());
+        assert_eq!((effect(&demo), demo.memory.lock().unwrap().pictures[7].len()), (137, 0));
+    }
+
     /// The dongle with a keyboard behind it that falls asleep and wakes up.
     #[derive(Clone)]
     struct Drowsy(DemoKeyboard, std::sync::Arc<std::sync::atomic::AtomicBool>);
@@ -748,7 +1085,7 @@ mod tests {
         let mut s = Session::by_radio(Via::new(Box::new(link.clone())), &temporary("drowsy")).unwrap();
         let (orders, queue) = pipe();
         let (sink, events) = pipe();
-        let served = std::thread::spawn(move || serve(&mut s, &queue, &|e| sink.send(e).is_ok(), || true));
+        let served = std::thread::spawn(move || serve(&mut s, &queue, &Screen::default(), &|e| sink.send(e).is_ok(), || true));
         let next = || events.recv_timeout(Duration::from_secs(20)).unwrap();
         assert!(matches!(next(), Event::Connected { radio: true, .. }));
 

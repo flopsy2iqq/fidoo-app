@@ -3,6 +3,7 @@
 use super::easel::Easel;
 use super::keyboard::{self, Hand, Look, Scene};
 use super::motion::{ease, progress};
+use super::play::Live;
 use super::theme::*;
 use crate::app::{App, Page, Work};
 use crate::board::{FxGroup, Model};
@@ -55,6 +56,9 @@ pub struct LightPage {
     /// Which of the indicator's own colours the strips change.
     own: usize,
     pub easel: Option<Easel>,
+    /// A light that the app plays itself instead of the mode, and whether the keyboard shows it too.
+    pub live: Option<Live>,
+    pub on_air: bool,
 }
 
 const SIDE: f32 = 280.0;
@@ -127,6 +131,11 @@ impl LightPage {
         light.map(|l| if known(&l) { l } else { Light { effect: 0, ..l } })
     }
 
+    /// Whether the light on the screen is the one in the keyboard and not only tried out.
+    pub fn is_in_keyboard(&self) -> bool {
+        self.trial.is_none()
+    }
+
     /// The miniature of this light will be drawn anew.
     pub fn forget(&mut self, source: Source) {
         self.small.remove(&source.number());
@@ -166,6 +175,11 @@ impl App {
         let value = seen(light.brightness, FULL);
         act.play(work, &facts, light, value, seconds, page.passed, typist);
         let mut colours = act.colours.clone();
+        let passed = page.passed;
+        if let Some(live) = self.live_colours(light, passed) {
+            colours = live.into_iter().map(|c| c.map(|v| (v as f32 * value) as u8)).collect();
+        }
+        let page = &mut self.light;
         // One light melts into the next.
         if let Some((before, since)) = &page.before
             && let Some(part) = progress(ui.ctx(), *since, 0.35)
@@ -642,7 +656,9 @@ impl App {
             let mut light = before;
             match Source::of(light.effect) {
                 Source::Factory(n) => sliders(ui, &mut light, FULL, 255, work.board.effect(n).uses_colour()),
+                Source::Mode(_) if self.game_panel(ui, work) => {}
                 Source::Mode(n) => {
+                    self.live_controls(ui, work, light);
                     sliders(ui, &mut light, FULL, 255, MODES[n as usize].colour.is_some());
                     if MODES[n as usize].id == "ticker" {
                         self.text_field(ui, work);

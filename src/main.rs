@@ -9,6 +9,7 @@ mod drawing;
 mod effects;
 mod engine;
 mod firmware;
+mod games;
 mod hid;
 mod i18n;
 mod keycodes;
@@ -16,6 +17,7 @@ mod lamps;
 mod loader;
 mod macros;
 mod preset;
+mod sound;
 mod stage;
 mod store;
 mod ui;
@@ -51,6 +53,7 @@ fn main() -> eframe::Result {
         effect: after("--effect").and_then(|n| n.parse().ok()),
         lamp: after("--lamp").and_then(|n| n.parse().ok()),
         paint: args.iter().any(|a| a == "--paint"),
+        play: args.iter().any(|a| a == "--play"),
         install: args.iter().any(|a| a == "--install"),
         // By frame 110 every movement at the start is over.
         frame: after("--frame").and_then(|n| n.parse().ok()).unwrap_or(110),

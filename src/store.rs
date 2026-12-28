@@ -1,6 +1,6 @@
 //! Files the app keeps: backups, the last seen keyboard, unfinished edits and settings.
 
-use crate::draft::{Edits, Snapshot};
+use crate::draft::{Edits, Light, Snapshot};
 use crate::drawing::{Drawing, SLOTS};
 use crate::engine::Rgb;
 use crate::preset::{Preset, Presets};
@@ -31,6 +31,20 @@ pub struct Settings {
     pub later: Option<[u8; 3]>,
     /// The user of a QK61 V2 with the factory's firmware has heard that there is ours.
     pub offered: bool,
+    /// The equaliser does not listen to the computer.
+    pub deaf: bool,
+    /// The best results in the games by the id of the mode.
+    pub records: BTreeMap<String, u32>,
+}
+
+/// What the app has pushed aside in the keyboard to play a light itself. It is on the disk in case the app or the
+/// cable is gone before it has been put back.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Borrowed {
+    /// The place for drawings that the frames go to, and the drawing that lies there otherwise.
+    pub slot: u8,
+    pub before: Vec<u8>,
+    pub light: Light,
 }
 
 /// What to remember while the keyboard gets another firmware, because the keymap may be gone afterwards.
@@ -121,6 +135,20 @@ impl Store {
 
     pub fn save_drawings(&self, keyboard: &str, list: &[Option<Drawing>]) -> io::Result<()> {
         write(&self.dir.join(format!("{keyboard}-drawings.json")), &list)
+    }
+
+    pub fn borrowed(&self, keyboard: &str) -> Option<Borrowed> {
+        read(&self.dir.join(format!("{keyboard}-live.json"))).ok()
+    }
+
+    pub fn borrow(&self, keyboard: &str, b: &Borrowed) -> io::Result<()> {
+        write(&self.dir.join(format!("{keyboard}-live.json")), b)
+    }
+
+    /// Everything is back in its place.
+    pub fn give_back(&self, keyboard: &str) {
+        // Usually there is nothing to remove.
+        let _ = fs::remove_file(self.dir.join(format!("{keyboard}-live.json")));
     }
 
     pub fn dir(&self) -> &Path {

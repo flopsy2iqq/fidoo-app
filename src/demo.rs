@@ -26,6 +26,8 @@ pub struct Memory {
     pub scale: Scale,
     pub macros: Vec<u8>,
     pub writes: usize,
+    /// How often it was told to keep its lights and drawings for good.
+    pub saves: usize,
     pub version: u16,
     /// Present when the keyboard plays the Fidoo firmware.
     pub fidoo: Option<Fidoo>,
@@ -64,6 +66,7 @@ impl DemoKeyboard {
             scale: Scale::Exact,
             macros: example_macros(),
             writes: 0,
+            saves: 0,
             version: 12,
             fidoo: None,
             pictures: vec![vec![]; crate::drawing::SLOTS],
@@ -211,7 +214,7 @@ impl Transport for DemoKeyboard {
                 Some(i) => r[3..5].copy_from_slice(&m.light[i]),
                 None => r[0] = 0xFF,
             },
-            0x09 => {}
+            0x09 => m.saves += 1,
             0x0C => r[1] = 16,
             0x0D => r[1..3].copy_from_slice(&(m.macros.len() as u16).to_be_bytes()),
             0x0E => r[4..4 + n].copy_from_slice(&m.macros[offset..offset + n]),

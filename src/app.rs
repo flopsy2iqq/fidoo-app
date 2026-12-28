@@ -243,6 +243,8 @@ pub struct Shot {
     pub lamp: Option<u8>,
     /// Opens a drawing for painting.
     pub paint: bool,
+    /// Starts the game of the chosen light.
+    pub play: bool,
     /// Installs the Fidoo firmware into the example.
     pub install: bool,
     /// Which frame to save, to look at a movement halfway.
@@ -500,6 +502,8 @@ impl App {
                 Event::Nothing => self.link = Link::Nothing,
                 Event::Dongle => self.link = Link::Dongle,
                 Event::Connected { snapshot, radio } => {
+                    // The keyboard comes back with its own light.
+                    self.light.on_air = false;
                     if !self.link.works() {
                         self.wave = now;
                     }
@@ -727,6 +731,10 @@ impl App {
 
     /// The keyboard or the window is about to go. What was waiting for the user to stop moving sliders gets done now.
     pub fn finish(&mut self) {
+        self.light.live = None;
+        if std::mem::take(&mut self.light.on_air) {
+            self.order(Order::Rest);
+        }
         if self.save_files.is_some() {
             self.save_all();
         }
@@ -783,8 +791,11 @@ impl App {
                 self.asking = shot.ask;
             }
             if *frames == 6 && let Some(mut w) = self.work.take() {
-                let (effect, lamp, paint) = (shot.effect, shot.lamp, shot.paint);
+                let (effect, lamp, paint, play) = (shot.effect, shot.lamp, shot.paint, shot.play);
                 self.show_off(&mut w, effect, lamp, paint);
+                if play {
+                    self.play_for_a_picture(&w);
+                }
                 if self.page == Page::Presets {
                     self.example_presets(&mut w);
                 }
@@ -1242,6 +1253,15 @@ impl App {
         progress(ctx, self.wave, 0.9)
     }
 
+    pub fn shows_page(&self, page: Page) -> bool {
+        self.page == page
+    }
+
+    /// Only a picture is being taken.
+    pub fn is_posing(&self) -> bool {
+        self.shot.is_some()
+    }
+
     /// Whether any key is down, as far as the window hears about it.
     pub fn is_key_down(&self) -> bool {
         !self.down.is_empty()
@@ -1300,6 +1320,17 @@ impl eframe::App for App {
         self.draw(ui);
     }
 
+    /// The equaliser goes on while the window is minimised, also with a keyboard that was unplugged for a while.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().visible() == Some(false)) {
+            self.listen_to_worker(ctx);
+            if let Some(work) = self.work.take() {
+                self.attend(&work);
+                self.work = Some(work);
+            }
+        }
+    }
+
     /// Nobody's mouse gets into the pictures of the app.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
         if self.shot.is_some() {
@@ -1316,6 +1347,16 @@ impl App {
     #[cfg(test)]
     pub fn work(&self) -> Option<&Work> {
         self.work.as_ref()
+    }
+
+    /// Puts this light on the keys as a click on it does.
+    #[cfg(test)]
+    pub fn show_mode(&mut self, source: Source) {
+        let mut work = self.work.take().unwrap();
+        let mut light = self.light.keys(&work);
+        self.change(&mut light, source, false);
+        self.light_keys(&mut work, light);
+        self.work = Some(work);
     }
 
     #[cfg(test)]
@@ -1354,6 +1395,7 @@ impl App {
         self.listen_to_loader(&ctx);
         self.listen_to_worker(&ctx);
         self.watch_keys(&ctx);
+        self.steer(&ctx);
         self.contents(ui, &ctx);
         window::edges(ui);
         // Half a firmware is none, and the loader would have to be opened once more.
@@ -1379,6 +1421,7 @@ impl App {
             return;
         };
         work.vendor = numbering(&work.board, work.draft.base(), self.settings.new_firmware && self.demo.is_none());
+        self.attend(&work);
         let offer = self.has_offer(&work);
         if self.trouble.is_some() || offer || self.has_news(&work) {
             let frame = Frame::new().fill(PANEL).inner_margin(Margin::symmetric(24, 0));

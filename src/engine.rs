@@ -145,6 +145,11 @@ impl Facts {
     }
 }
 
+/// The bits of `painted` that no key has. In a frame of a light that the app plays they are all set, so that such a
+/// frame is never taken for a drawing of the user.
+const LIVE: u8 = !(u8::MAX >> (7 - (KEYS - 1) % 8));
+const _: () = assert!(LIVE != 0);
+
 impl Default for Picture {
     fn default() -> Picture {
         Picture { motion: 0, under: NONE, painted: [0; KEYS.div_ceil(8)], keys: [[0; 3]; KEYS] }
@@ -160,6 +165,22 @@ impl Picture {
     pub fn bytes(&self, keys: usize) -> Vec<u8> {
         [self.motion, self.under].iter().chain(&self.painted).chain(self.keys[..keys].as_flattened()).copied().collect()
     }
+
+    /// A frame of a light that the app plays itself, as bytes for the keyboard.
+    pub fn live(colours: &[Rgb]) -> Vec<u8> {
+        let mut picture = Picture::default();
+        colours.iter().enumerate().for_each(|(i, c)| picture.set(i, Some(*c)));
+        *picture.painted.last_mut().unwrap() |= LIVE;
+        picture.bytes(colours.len())
+    }
+
+    /// Whether these bytes, or the first `HEAD` of them, are from such a frame.
+    pub fn is_live(bytes: &[u8]) -> bool {
+        bytes.get(Picture::HEAD - 1).is_some_and(|b| b & LIVE == LIVE)
+    }
+
+    /// What lies before the colours.
+    pub const HEAD: usize = 2 + KEYS.div_ceil(8);
 
     /// The other way round. Bytes of another length are from another keyboard, or there is no drawing.
     pub fn from_bytes(bytes: &[u8], keys: usize) -> Option<Picture> {
