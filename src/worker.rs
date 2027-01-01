@@ -5,12 +5,14 @@ use crate::demo::DemoKeyboard;
 use crate::draft::{Light, Place, Snapshot, Spot};
 use crate::drawing::SLOTS;
 use crate::engine::{Picture, Rgb};
-use crate::hid::{Finder, Found, Radio};
-use crate::lamps::Lamps;
+use crate::firmware::dotted;
+use crate::hid::{Door, Finder, Found};
+use crate::log;
 use crate::stage::Source;
 use crate::store::{Borrowed, Store, now};
 use crate::via::{Error, Fidoo, PICTURE_PART, Result, Transport, Via, changes, channel, digest, extra, value};
 use std::collections::VecDeque;
+use std::ffi::CString;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel as pipe};
@@ -21,6 +23,9 @@ const LOOK_EVERY: Duration = Duration::from_millis(1200);
 const OLDEST_PROTOCOL: u16 = 11;
 /// How soon to look for the next frame of a light that the app plays itself.
 const FRAME: Duration = Duration::from_millis(4);
+/// How many looks at most lie between two questions to a keyboard behind the dongle. When it connects it calls only
+/// once, and if that gets lost, somebody is sitting there and waits.
+const LONGEST_PAUSE: u32 = 4;
 /// The charge is asked for in every this many quiet looks.
 const LOOKS_PER_STATE: u32 = 25;
 
@@ -70,6 +75,11 @@ impl Order {
             (Sleep { .. }, Sleep { .. }) | (Text(_), Text(_)) | (Own(_), Own(_)) | (Layer { .. }, Layer { .. }) => true,
             _ => false,
         }
+    }
+
+    /// Whether somebody waits for the end of it, so that it cannot just get lost or be done later.
+    fn wants_answer(&self) -> bool {
+        matches!(self, Order::Write { .. } | Order::Backup)
     }
 
     /// Puts the order behind all that wait for a keyboard to wake up.
@@ -145,11 +155,41 @@ pub fn start(demo: Option<Example>, store: Store, wake: impl Fn() + Send + 'stat
         Some(Example { model, fidoo }) => {
             let keyboard = DemoKeyboard::new(model);
             let link = Box::new(if fidoo { keyboard.with_fidoo() } else { keyboard });
-            serve(&mut Session::new(Via::new(link), Board::new(model), store), &order_queue, &frames, &tell, || true);
+            let mut s = Session::new(Via::new(link), Board::new(model), store);
+            serve(&mut s, &order_queue, &mut VecDeque::new(), &frames, &tell, || true);
         }
-        None => watch(store, &order_queue, &frames, &tell, &end),
+        None => match Finder::new() {
+            Ok(mut finder) => watch(&mut finder, store, &order_queue, &frames, &tell, &end),
+            Err(e) => drop(tell(Event::Trouble(Trouble::Link(e)))),
+        },
     });
     Worker { orders, events, screen, closing }
+}
+
+/// Where the keyboards are found: the system, or a test that plays it.
+trait Bus {
+    fn look(&mut self) -> Result<Found>;
+    fn open(&self, path: &CString) -> Result<Box<dyn Transport>>;
+    fn enter(&self, door: &Door, closing: &Arc<AtomicBool>) -> Result<Box<dyn Transport>>;
+
+    /// The time between two looks.
+    fn every(&self) -> Duration {
+        LOOK_EVERY
+    }
+}
+
+impl Bus for Finder {
+    fn look(&mut self) -> Result<Found> {
+        Finder::look(self)
+    }
+
+    fn open(&self, path: &CString) -> Result<Box<dyn Transport>> {
+        Ok(Box::new(Finder::open(self, path)?))
+    }
+
+    fn enter(&self, door: &Door, closing: &Arc<AtomicBool>) -> Result<Box<dyn Transport>> {
+        Ok(Box::new(Finder::enter(self, door, closing)?))
+    }
 }
 
 /// How often a keyboard behind the dongle is asked before it has called. The lamps of one without the Fidoo firmware
@@ -166,25 +206,31 @@ fn refuse(times: &mut u32, dongle: bool, e: Error) -> Option<Event> {
 }
 
 /// Waits for a keyboard, serves it until it is gone, waits again.
-fn watch(store: Store, orders: &Receiver<Order>, frames: &Screen, tell: &dyn Fn(Event) -> bool, closing: &Arc<AtomicBool>) {
-    let mut finder = match Finder::new() {
-        Ok(f) => f,
-        Err(e) => {
-            tell(Event::Trouble(Trouble::Link(e)));
-            return;
-        }
-    };
+fn watch(
+    bus: &mut dyn Bus,
+    store: Store,
+    orders: &Receiver<Order>,
+    frames: &Screen,
+    tell: &dyn Fn(Event) -> bool,
+    closing: &Arc<AtomicBool>,
+) {
     let mut last = None;
     // The way through the dongle, how many looks to wait there before the next question, and how many are left.
-    let mut line: Option<Lamps<Radio>> = None;
+    let mut line: Option<Box<dyn Transport>> = None;
     let (mut wait, mut pause, mut left) = (0u32, 1, 0);
     // How many times in a row the system has refused to open what is there.
     let mut refused = 0;
+    // How many times in a row it was open but could not be read, and whether the window knows.
+    let (mut unread, mut told) = (0, false);
+    // Orders that nobody has got to yet.
+    let mut held = VecDeque::new();
     loop {
-        let found = finder.look().unwrap_or(Found::Nothing);
+        let found = bus.look().unwrap_or(Found::Nothing);
         let news = last.as_ref() != Some(&found);
         if news {
-            (line, wait, pause, left, refused) = (None, 0, 1, patience(&store), 0);
+            (line, wait, pause, left) = (None, 0, 1, patience(&store));
+            (refused, unread, told) = (0, 0, false);
+            log::note(format_args!("plugged in: {found}"));
         }
         let mut event = match &found {
             Found::Nothing if news => Some(Event::Nothing),
@@ -195,9 +241,9 @@ fn watch(store: Store, orders: &Receiver<Order>, frames: &Screen, tell: &dyn Fn(
             Found::Nothing => None,
             Found::Dongle { door } => {
                 // A keyboard with the Fidoo firmware calls when it wakes up. Without a call the questions become rare.
-                let called = line.as_mut().is_some_and(Lamps::calls);
+                let called = line.as_mut().is_some_and(|l| l.calls());
                 if let (None, Some(door)) = (&line, door) {
-                    match finder.enter(door, closing) {
+                    match bus.enter(door, closing) {
                         Ok(l) => {
                             line = Some(l);
                             // The way in has just been opened, so the questions begin anew.
@@ -210,16 +256,22 @@ fn watch(store: Store, orders: &Receiver<Order>, frames: &Screen, tell: &dyn Fn(
                     }
                 }
                 if line.is_some() && (called || wait == 0 && left > 0) {
-                    (wait, pause, left) = (pause, (pause * 2).min(50), left.saturating_sub(1));
-                    line.take().and_then(|l| Session::by_radio(Via::new(Box::new(l)), &store))
+                    (wait, pause, left) = (pause, (pause * 2).min(LONGEST_PAUSE), left.saturating_sub(1));
+                    let session = line.take().and_then(|l| Session::by_radio(Via::new(l), &store));
+                    // Somebody has to listen all the time, because the keyboard calls only once.
+                    if session.is_none() && let Some(door) = door {
+                        line = bus.enter(door, closing).ok();
+                    }
+                    session
                 } else {
                     wait = wait.saturating_sub(1);
                     None
                 }
             }
-            Found::Cable { model, path, version } => match finder.open(path) {
+            Found::Cable { model, path, version } => match bus.open(path) {
                 Ok(link) => {
-                    let s = Session::new(Via::new(Box::new(link)), Board::new(*model), store.clone());
+                    refused = 0;
+                    let s = Session::new(Via::new(link), Board::new(*model), store.clone());
                     Some(Session { version: Some(*version), ..s })
                 }
                 Err(e) => {
@@ -229,21 +281,45 @@ fn watch(store: Store, orders: &Receiver<Order>, frames: &Screen, tell: &dyn Fn(
             },
         };
         if let Some(mut s) = session {
-            if !serve(&mut s, orders, frames, tell, || finder.look().is_ok_and(|f| f == found)) {
-                return;
+            match serve(&mut s, orders, &mut held, frames, tell, || bus.look().is_ok_and(|f| f == found)) {
+                End::Window => return,
+                End::Keyboard => {
+                    log::note("the way to the keyboard has ended");
+                    // The same keyboard may be back already, and it needs a new session.
+                    last = None;
+                    continue;
+                }
+                End::Unread(t) => {
+                    log::note(format_args!("it cannot be read: {t:?}"));
+                    unread += 1;
+                    // A keyboard that has just been plugged in may need a moment.
+                    if !told && (unread > 1 || matches!(t, Trouble::TooOld(_))) {
+                        told = true;
+                        if !tell(if s.radio { Event::Dongle } else { Event::Nothing }) {
+                            return;
+                        }
+                        event = Some(Event::Trouble(t));
+                    }
+                }
             }
-            // The same keyboard may be back already, and it needs a new session.
-            last = None;
-            continue;
+        }
+        if let Some(Event::Trouble(t @ Trouble::NoAccess { .. })) = &event {
+            log::note(format_args!("the system refuses: {t:?}"));
         }
         if event.is_some_and(|e| !tell(e)) {
             return;
         }
         last = Some(found);
-        // Orders without a keyboard have nowhere to go.
-        match orders.recv_timeout(LOOK_EVERY) {
-            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+        let next = match orders.recv_timeout(bus.every()) {
+            Ok(o) => Some(o),
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
+        };
+        // Orders without a keyboard have nowhere to go.
+        for order in held.drain(..).chain(next) {
+            if order.wants_answer() && !tell(Event::Trouble(Trouble::Link(Error::Silent))) {
+                return;
+            }
         }
     }
 }
@@ -275,37 +351,53 @@ struct Session {
     due: Vec<u8>,
 }
 
-/// Returns false once the window is closed, true once the keyboard is gone.
+/// Why nobody serves the keyboard any more.
+enum End {
+    /// The window is closed.
+    Window,
+    /// The keyboard is gone or asleep, or the way to it is broken and has to be opened anew.
+    Keyboard,
+    /// It is there, but what it holds could not be read.
+    Unread(Trouble),
+}
+
+/// Whether the way to the keyboard itself is broken. That never gets better, not even if the keyboard is there again.
+fn is_broken<T>(r: &Result<T>) -> bool {
+    matches!(r, Err(Error::Io(_)))
+}
+
+/// Orders that are left over at the end stay in `held`.
 fn serve(
     s: &mut Session,
     orders: &Receiver<Order>,
+    held: &mut VecDeque<Order>,
     frames: &Screen,
     tell: &dyn Fn(Event) -> bool,
     mut present: impl FnMut() -> bool,
-) -> bool {
-    let mut held = VecDeque::new();
+) -> End {
+    let snapshot = match s.read() {
+        Ok(snapshot) => snapshot,
+        // It has fallen asleep, and it is up to the caller when to ask again.
+        Err(Trouble::Link(Error::Silent)) if s.radio => return End::Keyboard,
+        Err(t) => return End::Unread(t),
+    };
+    s.keep_original(&snapshot);
+    log::note(format_args!(
+        "read {} {}, firmware {:?}, Fidoo {:?}",
+        s.board.name,
+        if s.radio { "through the dongle" } else { "on the cable" },
+        snapshot.version.map(dotted),
+        snapshot.fidoo.map(|f| f.made()),
+    ));
+    if !tell(Event::Connected { snapshot: Box::new(snapshot), radio: s.radio }) {
+        return End::Window;
+    }
     // What a sleeping keyboard has not heard.
     let mut missed = vec![];
-    let (mut known, mut told, mut asleep) = (false, false, false);
+    let mut asleep = false;
     let mut looks = 0;
     let mut asked = Instant::now();
     loop {
-        if !known {
-            // A keyboard that has just been plugged in may need a moment, so a failed read is repeated.
-            let event = match s.read() {
-                Ok(snapshot) => {
-                    known = true;
-                    s.keep_original(&snapshot);
-                    Some(Event::Connected { snapshot: Box::new(snapshot), radio: s.radio })
-                }
-                // It has fallen asleep, and it is up to the caller when to ask again.
-                Err(Trouble::Link(Error::Silent)) if s.radio => return true,
-                Err(t) => (!std::mem::replace(&mut told, true)).then_some(Event::Trouble(t)),
-            };
-            if event.is_some_and(|e| !tell(e)) {
-                return false;
-            }
-        }
         let mut order = match held.pop_front() {
             Some(o) => o,
             None => match orders.try_recv().or_else(|_| {
@@ -316,7 +408,7 @@ fn serve(
                 Err(RecvTimeoutError::Disconnected) => {
                     // The note on the disk helps the next time if this fails.
                     let _ = s.rest();
-                    return false;
+                    return End::Window;
                 }
                 Err(RecvTimeoutError::Timeout) if s.live.is_some() => {
                     let shown = frames.take().map_or(Ok(()), |colours| s.frame(&colours));
@@ -327,20 +419,21 @@ fn serve(
                         asked = Instant::now();
                         s.state()
                     };
-                    if (shown.is_err() || state.is_err()) && !present() {
-                        return true;
+                    if is_broken(&shown) || is_broken(&state) || (shown.is_err() || state.is_err()) && !present() {
+                        return End::Keyboard;
                     }
                     if let Ok(Some((f, true))) = state
                         && !tell(Event::State(f))
                     {
-                        return false;
+                        return End::Window;
                     }
                     continue;
                 }
-                Err(RecvTimeoutError::Timeout) if !present() => return true,
+                // A keyboard that was away for a moment looks the same, but the way to it is another one.
+                Err(RecvTimeoutError::Timeout) if !present() || !s.via.is_whole() => return End::Keyboard,
                 Err(RecvTimeoutError::Timeout) => {
                     looks += 1;
-                    if !known || looks % LOOKS_PER_STATE != 0 && !(asleep && s.via.calls()) {
+                    if looks % LOOKS_PER_STATE != 0 && !(asleep && s.via.calls()) {
                         continue;
                     }
                     let event = match s.state() {
@@ -349,30 +442,41 @@ fn serve(
                             // An answer also says that it is awake again.
                             state.filter(|f| f.1 || std::mem::take(&mut asleep)).map(|f| Event::State(f.0))
                         }
+                        Err(Error::Io(_)) => return End::Keyboard,
                         Err(Error::Silent) if s.radio => (!std::mem::replace(&mut asleep, true)).then_some(Event::Asleep),
                         Err(_) => None,
                     };
                     if event.is_some_and(|e| !tell(e)) {
-                        return false;
+                        return End::Window;
                     }
                     continue;
                 }
             },
         };
         if held.is_empty() {
-            order = newest(order, orders, &mut held);
+            order = newest(order, orders, held);
         }
-        let can_wait = !matches!(order, Order::Write { .. } | Order::Backup | Order::Loader);
+        let can_wait = !order.wants_answer() && !matches!(order, Order::Loader);
         let event = match s.obey(&order) {
             Err(Trouble::Link(Error::Silent)) if s.radio && can_wait => {
                 order.wait_in(&mut missed);
                 (!std::mem::replace(&mut asleep, true)).then_some(Event::Asleep)
             }
-            Err(t) => Some(Event::Trouble(t)),
+            Err(t) => {
+                log::note(format_args!("an order has failed: {t:?}"));
+                let broken = matches!(t, Trouble::Link(Error::Io(_)));
+                if !tell(Event::Trouble(t)) {
+                    return End::Window;
+                }
+                if broken {
+                    return End::Keyboard;
+                }
+                None
+            }
             Ok(event) => event,
         };
         if event.is_some_and(|e| !tell(e)) {
-            return false;
+            return End::Window;
         }
     }
 }
@@ -807,7 +911,11 @@ fn optional<T>(r: Result<T>) -> Result<Option<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hid::Radio;
+    use crate::lamps::Lamps;
+    use crate::lamps::tests::Air;
     use crate::store::temporary;
+    use std::sync::atomic::Ordering::Relaxed;
 
     fn session(model: Model, name: &str) -> (Session, DemoKeyboard) {
         let demo = DemoKeyboard::new(model);
@@ -1043,7 +1151,7 @@ mod tests {
         let (sink, _events) = pipe();
         let screen = Screen::default();
         let frames = screen.clone();
-        let served = std::thread::spawn(move || serve(&mut s, &queue, &frames, &|e| sink.send(e).is_ok(), || true));
+        let served = std::thread::spawn(move || serve(&mut s, &queue, &mut VecDeque::new(), &frames, &|e| sink.send(e).is_ok(), || true));
         orders.send(Order::Play(SNAKE)).unwrap();
         for n in 1..=20 {
             screen.show(vec![[n; 3]; 61]);
@@ -1055,7 +1163,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         drop(orders);
-        assert!(!served.join().unwrap());
+        assert!(matches!(served.join().unwrap(), End::Window));
         assert_eq!((effect(&demo), demo.memory.lock().unwrap().pictures[7].len()), (137, 0));
     }
 
@@ -1079,13 +1187,12 @@ mod tests {
 
     #[test]
     fn a_keyboard_that_wakes_up_gets_everything_it_has_missed() {
-        use std::sync::atomic::Ordering::Relaxed;
         let demo = DemoKeyboard::new(Model::Qk61V2).with_fidoo();
         let link = Drowsy(demo.clone(), Default::default());
         let mut s = Session::by_radio(Via::new(Box::new(link.clone())), &temporary("drowsy")).unwrap();
         let (orders, queue) = pipe();
         let (sink, events) = pipe();
-        let served = std::thread::spawn(move || serve(&mut s, &queue, &Screen::default(), &|e| sink.send(e).is_ok(), || true));
+        let served = std::thread::spawn(move || serve(&mut s, &queue, &mut VecDeque::new(), &Screen::default(), &|e| sink.send(e).is_ok(), || true));
         let next = || events.recv_timeout(Duration::from_secs(20)).unwrap();
         assert!(matches!(next(), Event::Connected { radio: true, .. }));
 
@@ -1100,7 +1207,7 @@ mod tests {
         link.1.store(false, Relaxed);
         assert!(matches!(next(), Event::State(f) if f.sleep == 10), "it answers again");
         drop(orders);
-        assert!(!served.join().unwrap(), "what is left gets done before the end");
+        assert!(matches!(served.join().unwrap(), End::Window), "what is left gets done before the end");
         let m = demo.memory.lock().unwrap();
         assert_eq!((m.light[3 * 4 + 1][0], m.light[3 * 4][0], &m.text[..]), (7, 90, &[3, 4, 5][..]));
         assert_eq!(m.fidoo.map(|f| (f.dark, f.sleep)), Some((1, 60)));
@@ -1109,7 +1216,6 @@ mod tests {
     /// The way through the lamps, where every byte costs time: what is known already is not read again.
     #[test]
     fn through_the_dongle_only_the_news_is_read() {
-        use crate::lamps::tests::Air;
         let demo = DemoKeyboard::new(Model::Qk61V2).with_fidoo();
         demo.memory.lock().unwrap().pictures[5] = vec![3; 196];
         let store = temporary("radio");
@@ -1155,6 +1261,141 @@ mod tests {
         let news = s.read().unwrap();
         assert_eq!((news.layers[3][7], news.light.unwrap().effect), (0x4321, 101));
         assert_eq!((news.picture(5).len(), news.picture(6)), (0, &[3u8; 196][..]));
+    }
+
+    /// What is plugged in, as the system shows it to the app.
+    struct Plugs {
+        found: Found,
+        keyboard: DemoKeyboard,
+        /// Whether what has been opened last still leads to the keyboard.
+        whole: Arc<AtomicBool>,
+        /// So many of the next ones are broken from the start.
+        broken: u32,
+        air: Air,
+        looks: u32,
+    }
+
+    #[derive(Clone)]
+    struct Desk(Arc<Mutex<Plugs>>);
+
+    struct Cord(DemoKeyboard, Arc<AtomicBool>);
+
+    impl Transport for Cord {
+        fn send(&mut self, packet: &[u8; crate::via::PACKET]) -> Result<()> {
+            if self.1.load(Relaxed) { self.0.send(packet) } else { Err(Error::Io("the device is gone".into())) }
+        }
+
+        fn receive(&mut self, timeout: Duration) -> Result<Option<[u8; crate::via::PACKET]>> {
+            if self.1.load(Relaxed) { self.0.receive(timeout) } else { Err(Error::Io("the device is gone".into())) }
+        }
+    }
+
+    impl Bus for Desk {
+        fn look(&mut self) -> Result<Found> {
+            let mut p = self.0.lock().unwrap();
+            p.looks += 1;
+            Ok(p.found.clone())
+        }
+
+        fn open(&self, _: &CString) -> Result<Box<dyn Transport>> {
+            let mut p = self.0.lock().unwrap();
+            p.whole = Arc::new(AtomicBool::new(p.broken == 0));
+            p.broken = p.broken.saturating_sub(1);
+            Ok(Box::new(Cord(p.keyboard.clone(), p.whole.clone())))
+        }
+
+        fn enter(&self, _: &Door, closing: &Arc<AtomicBool>) -> Result<Box<dyn Transport>> {
+            Ok(Box::new(Lamps::new(self.0.lock().unwrap().air.clone(), closing.clone())))
+        }
+
+        fn every(&self) -> Duration {
+            Duration::from_millis(20)
+        }
+    }
+
+    const ON_THE_CABLE: fn() -> Found = || Found::Cable { model: Model::Qk61V2, path: c"cable".into(), version: 7 };
+
+    impl Desk {
+        fn with(found: Found, keyboard: DemoKeyboard) -> Desk {
+            let air = Air::new(keyboard.clone());
+            Desk(Arc::new(Mutex::new(Plugs { found, keyboard, whole: Default::default(), broken: 0, air, looks: 0 })))
+        }
+
+        fn plugs(&self) -> std::sync::MutexGuard<'_, Plugs> {
+            self.0.lock().unwrap()
+        }
+
+        fn watched(&self, store: &Store) -> (Sender<Order>, Receiver<Event>) {
+            let ((orders, queue), (sink, events)) = (pipe(), pipe());
+            let (mut bus, store) = (self.clone(), store.clone());
+            std::thread::spawn(move || watch(&mut bus, store, &queue, &Screen::default(), &|e| sink.send(e).is_ok(), &Default::default()));
+            (orders, events)
+        }
+    }
+
+    fn hear(events: &Receiver<Event>, what: &str, is_it: impl Fn(&Event) -> bool) {
+        let end = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < end {
+            if events.recv_timeout(Duration::from_millis(50)).is_ok_and(|e| is_it(&e)) {
+                return;
+            }
+        }
+        panic!("never heard: {what}");
+    }
+
+    fn is_connected(e: &Event) -> bool {
+        matches!(e, Event::Connected { .. })
+    }
+
+    #[test]
+    fn a_keyboard_that_was_away_for_a_moment_is_opened_anew() {
+        let desk = Desk::with(ON_THE_CABLE(), DemoKeyboard::new(Model::Qk61V2));
+        let (orders, events) = desk.watched(&temporary("blink"));
+        hear(&events, "the keyboard", is_connected);
+        // It was back before anybody has looked, so it is the same as before for the system.
+        desk.plugs().whole.store(false, Relaxed);
+        hear(&events, "the keyboard once more", is_connected);
+        orders.send(Order::Backup).unwrap();
+        hear(&events, "the copy", |e| matches!(e, Event::BackedUp(_)));
+    }
+
+    #[test]
+    fn a_way_that_was_broken_from_the_start_is_not_kept() {
+        let desk = Desk::with(ON_THE_CABLE(), DemoKeyboard::new(Model::Qk61V2));
+        desk.plugs().broken = 3;
+        let (_orders, events) = desk.watched(&temporary("broken"));
+        hear(&events, "the keyboard", is_connected);
+    }
+
+    #[test]
+    fn whoever_waits_for_an_answer_gets_one_without_a_keyboard_too() {
+        let desk = Desk::with(Found::Nothing, DemoKeyboard::new(Model::Qk61V2));
+        let (orders, events) = desk.watched(&temporary("nobody"));
+        for order in [Order::Backup, Order::Write { keys: vec![], macros: None, switches: false }] {
+            orders.send(order).unwrap();
+            hear(&events, "that there is nobody", |e| matches!(e, Event::Trouble(Trouble::Link(Error::Silent))));
+        }
+    }
+
+    /// It calls only once when it connects, and the call can get lost.
+    #[test]
+    fn a_keyboard_that_comes_to_the_dongle_late_is_found_soon() {
+        let keyboard = DemoKeyboard::new(Model::Qk61V2).with_fidoo();
+        let store = temporary("late");
+        let mut cable = Session::new(Via::new(Box::new(keyboard.clone())), Board::new(Model::Qk61V2), store.clone());
+        store.remember(&cable.read().unwrap()).unwrap();
+        let desk = Desk::with(Found::Dongle { door: Some(Door::example()) }, keyboard);
+        desk.plugs().air.far().asleep = true;
+        let (_orders, events) = desk.watched(&store);
+        hear(&events, "the dongle", |e| matches!(e, Event::Dongle));
+        while desk.plugs().looks < 70 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let before = desk.plugs().looks;
+        desk.plugs().air.far().asleep = false;
+        hear(&events, "the keyboard", is_connected);
+        let looks = desk.plugs().looks - before;
+        assert!(looks <= 7, "it took {looks} looks, each of them more than a second");
     }
 
     #[test]
@@ -1436,7 +1677,6 @@ mod tests {
     #[test]
     #[ignore]
     fn the_real_dongle_talks() {
-        use std::sync::atomic::Ordering::Relaxed;
         use std::time::Instant;
         let (Some(copy), Some(notes)) = (std::env::var_os("FIDOO_BACK"), std::env::var_os("FIDOO_NOTES")) else { return };
         let copy: Snapshot = crate::store::read(copy.as_ref()).unwrap();

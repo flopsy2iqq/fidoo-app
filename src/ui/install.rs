@@ -3,12 +3,13 @@
 
 use super::motion::switch;
 use super::theme::*;
-use crate::app::{App, Link, Work, open_outside, start};
+use crate::app::{App, Keymap, Link, Work, open_outside, start};
 use crate::draft::Snapshot;
 use crate::firmware::{FACTORY, Image, dotted, way_back};
 use crate::i18n::tr;
 use crate::keycodes::Legend;
 use crate::loader::{self, Step};
+use crate::log;
 use crate::store::{self, Flashing};
 use crate::worker::{Example, Order};
 use eframe::egui::{Context, Id, Label, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -73,6 +74,13 @@ pub struct Install {
     missed: bool,
     /// It does not restart when the app tells it to.
     deaf: bool,
+    /// It has not answered when it was to be read for the copy.
+    pub mute: bool,
+    /// The loader has opened once more instead of the keyboard, because Esc is still down.
+    again: bool,
+    /// The keys and macros that go back, and since when they have to be sent once more.
+    pub back: Option<Keymap>,
+    pub resend: Option<Instant>,
     file: Option<PathBuf>,
     download: Receiver<Result<PathBuf, String>>,
     steps: Option<Receiver<Step>>,
@@ -86,7 +94,11 @@ const HOLD: Duration = Duration::from_millis(600);
 /// The loader opens within a second or not at all.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// Seconds after which the keyboard should be back.
-const LONG: f32 = 15.0;
+const LONG: f32 = 20.0;
+/// How long the keyboard may take to tell what it holds, on the cable and through the dongle.
+const READING: [Duration; 2] = if cfg!(test) { [Duration::from_secs(1); 2] } else { [Duration::from_secs(10), Duration::from_secs(90)] };
+/// The same for taking its keymap back, with all that may go wrong on the way.
+const RESTORING: Duration = Duration::from_secs(60);
 
 impl Install {
     pub fn turn(&mut self, stage: Stage) {
@@ -99,7 +111,13 @@ impl Install {
             Stage::Done => 5,
             Stage::Failed(_) => self.step,
         };
+        log::note(format_args!("installing {:?}: {stage:?}", self.kind));
         (self.stage, self.since) = (stage, Instant::now());
+    }
+
+    /// The copy that the keyboard has been asked for is for the installation.
+    pub fn wants_copy(&self) -> bool {
+        self.stage == Stage::Copying && !self.leaving
     }
 
     /// The copy is there, and nothing has changed in the keyboard yet.
@@ -125,7 +143,6 @@ impl Install {
         self.turn(Stage::Failed(tr("клавиатура вернулась с прежней прошивкой", "the keyboard came back with the firmware it had").into()));
         self.step = 3;
     }
-
 }
 
 impl Drop for Install {
@@ -141,7 +158,6 @@ impl App {
 
     /// The click that starts it all.
     pub fn install(&mut self, ctx: &Context, kind: Kind) {
-        self.stop_offering();
         let (tx, download) = channel();
         let (dir, repaint, example) = (self.store.dir().to_owned(), ctx.clone(), self.demo.is_some());
         std::thread::spawn(move || {
@@ -167,6 +183,10 @@ impl App {
             spent: false,
             missed: false,
             deaf: false,
+            mute: false,
+            again: false,
+            back: None,
+            resend: None,
             file: None,
             download,
             steps: None,
@@ -224,6 +244,8 @@ impl App {
                     }
                 }
                 (Step::Failed(e), Stage::Writing) => job.turn(Stage::Failed(e)),
+                (Step::Open, Stage::Returning) => job.again = true,
+                (Step::Closed, Stage::Returning) => (job.again, job.since) = (false, Instant::now()),
                 _ => {}
             }
         }
@@ -245,7 +267,7 @@ impl App {
             if example { loader::pretend(&stop, tell) } else { loader::install(&file, &stop, tell) }
         });
         job.steps = Some(rx);
-        (job.held, job.spent, job.missed) = (None, false, false);
+        (job.held, job.spent, job.missed, job.again) = (None, false, false, false);
         job.turn(Stage::Opening { asked: None });
     }
 
@@ -257,22 +279,30 @@ impl App {
                 Ok(Ok(path)) => {
                     job.file = Some(path);
                     job.turn(Stage::Copying);
-                    if !lost {
-                        self.order(Order::Backup);
-                    } else {
-                        match self.store.backup(work.draft.base()) {
-                            Ok(copy) => return Some(copy),
-                            Err(e) => job.turn(Stage::Failed(e.to_string())),
-                        }
+                    if lost {
+                        return self.known_copy(work, job);
                     }
+                    self.order(Order::Backup);
                 }
                 Ok(Err(e)) => job.turn(Stage::Failed(e)),
                 Err(TryRecvError::Disconnected) => job.turn(Stage::Failed(tr("загрузка прервалась", "the download has stopped").into())),
                 Err(TryRecvError::Empty) => {}
             },
-            Stage::Copying | Stage::Restoring if lost => {
+            // It was read when it was connected, and if it goes away now, it is read again as soon as it is back.
+            Stage::Copying if lost || job.mute || job.since.elapsed() > READING[(self.link == Link::Radio) as usize] => {
+                return self.known_copy(work, job);
+            }
+            Stage::Restoring if job.since.elapsed() > RESTORING => {
                 job.turn(Stage::Failed(tr("связь с клавиатурой пропала", "the link to the keyboard is gone").into()));
             }
+            Stage::Restoring if !lost && job.resend.is_some_and(|since| since.elapsed() > Duration::from_secs(1)) => {
+                job.resend = None;
+                if let Some((keys, macros)) = job.back.clone() {
+                    // There is a copy of what it holds now from the first time.
+                    self.order(Order::Write { keys, macros, switches: true });
+                }
+            }
+            Stage::Copying | Stage::Restoring => ctx.request_repaint_after(Duration::from_millis(300)),
             Stage::Opening { asked } => {
                 let down = self.is_key_down();
                 job.spent &= down;
@@ -290,6 +320,12 @@ impl App {
             _ => {}
         }
         None
+    }
+
+    /// Saves what the app knows about the keyboard, when nothing newer can be had.
+    fn known_copy(&self, work: &Work, job: &mut Install) -> Option<PathBuf> {
+        log::note("the copy is what was read last");
+        self.store.backup(work.draft.base()).map_err(|e| job.turn(Stage::Failed(e.to_string()))).ok()
     }
 
     /// Whether the keyboard restarts when the app says so. Otherwise somebody has to pull the cable.
@@ -416,11 +452,28 @@ impl App {
                 // The loader does not tell how far it is, so the bar slows down towards its end.
                 progress_bar(ui, 1.0 - (-time / 3.2).exp());
             }
+            Stage::Returning if job.again => advice(
+                ui,
+                tr("Отпустите Esc, выньте кабель и вставьте снова", "Let go of Esc, unplug the cable and plug it in again"),
+                tr("Esc была нажата, и вместо клавиатуры снова открылся загрузчик.", "Esc was down, so the loader has opened once more instead of the keyboard."),
+            ),
+            Stage::Returning if self.shut() => advice(
+                ui,
+                tr("Клавиатура вернулась, но система не пускает к ней", "The keyboard is back, but the system keeps the app away from it"),
+                if cfg!(windows) {
+                    tr("Закройте VIA и вкладки с ней, затем выньте кабель и вставьте снова.", "Close VIA and its browser tabs, then unplug the cable and plug it in again.")
+                } else {
+                    tr("Закройте это окошко и нажмите «Разрешить доступ».", "Close this dialog and click “Allow access”.")
+                },
+            ),
             Stage::Returning if time < LONG => busy(ui, tr("Клавиатура запускается с новой прошивкой…", "The keyboard starts with its new firmware…")),
             Stage::Returning => advice(
                 ui,
                 tr("Выньте кабель и вставьте снова", "Unplug the cable and plug it in again"),
-                tr("Прошивка записана, но клавиатура не появилась сама.", "The firmware is written, but the keyboard has not come back by itself."),
+                tr(
+                    "Клавиатура не появилась сама. Esc не нажимайте. Потом подождите до минуты: компьютер может ставить драйвер.",
+                    "The keyboard has not come back by itself. Do not press Esc. Then wait for up to a minute: the computer may be installing a driver.",
+                ),
             ),
             Stage::Restoring => busy(ui, tr("Пишу раскладку и сверяю каждую клавишу…", "Writing the keymap and comparing every key…")),
             Stage::Done => {

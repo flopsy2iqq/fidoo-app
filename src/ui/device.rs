@@ -1,4 +1,4 @@
-//! Everything about the keyboard itself: connection, copies, charge, sleep and firmware.
+//! The settings, which are everything about the keyboard itself: connection, copies, charge, sleep and firmware.
 
 use super::install::{Install, Kind};
 use super::theme::*;
@@ -256,16 +256,11 @@ impl App {
         }
         if inside.is_none() {
             muted(ui, tr(
-                "Сборка пробная: из настоящих клавиатур она проверена пока на двух. Если что-то пойдёт не так, заводская прошивка ставится так же: загрузчик клавиатуры остаётся на месте и с зажатой Esc открывается, даже если сама прошивка не запускается.",
-                "This is a trial build: so far it has run on two real keyboards. If something goes wrong, the factory firmware goes in the same way: the keyboard's loader stays in place, and with Esc held down it opens even if the firmware does not start.",
+                "Сборка пробная: из настоящих клавиатур она проверена пока на трёх. Если что-то пойдёт не так, заводская прошивка ставится так же: загрузчик клавиатуры остаётся на месте и с зажатой Esc открывается, даже если сама прошивка не запускается.",
+                "This is a trial build: so far it has run on three real keyboards. If something goes wrong, the factory firmware goes in the same way: the keyboard's loader stays in place, and with Esc held down it opens even if the firmware does not start.",
             ));
-            if let Some(v) = work.draft.base().version.filter(|v| *v > FACTORY[0]) {
-                let (now, old) = (dotted(v), dotted(FACTORY[0]));
-                ui.label(if is_russian() {
-                    format!("Сейчас в клавиатуре заводская прошивка {now}, а у программы есть только {old}. Вернуться после Fidoo можно будет лишь к ней.")
-                } else {
-                    format!("The keyboard has the factory firmware {now} now, but the app has only {old}. After Fidoo, that older one is all you can go back to.")
-                });
+            if let Some(text) = only_older(work) {
+                ui.label(text);
             }
         }
         if !self.has_firmware() {
@@ -338,6 +333,16 @@ impl App {
             });
         }
     }
+}
+
+/// What the owner of a keyboard has to know before its firmware goes, if it is newer than the one that can come back.
+pub fn only_older(work: &Work) -> Option<String> {
+    let (now, old) = (dotted(work.draft.base().version.filter(|v| *v > FACTORY[0])?), dotted(FACTORY[0]));
+    Some(if is_russian() {
+        format!("Сейчас в клавиатуре заводская прошивка {now}, а у программы есть только {old}. Вернуться после Fidoo можно будет лишь к ней.")
+    } else {
+        format!("The keyboard has the factory firmware {now} now, but the app has only {old}. After Fidoo, that older one is all you can go back to.")
+    })
 }
 
 /// Says where a vendor key sits now, or that it can be assigned.

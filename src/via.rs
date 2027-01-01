@@ -188,6 +188,11 @@ impl Via {
         self.link.calls()
     }
 
+    /// Whether the way to the keyboard still leads somewhere. Costs nothing and sends nothing.
+    pub fn is_whole(&mut self) -> bool {
+        self.link.receive(Duration::ZERO).is_ok()
+    }
+
     /// Sends a request and waits for the reply that echoes its first `echo` bytes.
     fn ask(&mut self, head: &[u8], body: &[u8], echo: usize) -> Result<[u8; PACKET]> {
         let mut packet = [0u8; PACKET];

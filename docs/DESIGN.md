@@ -9,7 +9,8 @@
 5. Keycodes that erase the keyboard's memory are shown if a keymap has them, but never offered.
 6. The app writes firmware only after a click, a file with the right checksum and a fresh copy of the keymap. It puts the file on one drive only: the one that belongs to the loader, which it knows by its USB id and its size. Until then the installer can be left at any moment.
 7. A keyboard that comes back from the installer gets the copy from a minute before at once, and every key is compared afterwards. If the app was closed in between or the firmware was flashed by hand, the copy goes into the draft, and nothing is written before the answer. Lights, sleep times and the mode for Windows or the Mac come back at once in both cases.
-8. Putting a preset on is an answer already, so its keys are written without another question. What no preset holds is kept first, as the card "As it was".
+8. A QK61 V2 with the factory's firmware opens nothing but the installation of Fidoo's. It opens everything once that has been in the keyboard, also after going back to the factory's, or once the user says that it is the first QK61, which may have the same USB id.
+9. Putting a preset on is an answer already, so its keys are written without another question. What no preset holds is kept first, as the card "As it was".
 
 ## Parts
 
@@ -24,6 +25,7 @@
 | `worker.rs` | The only thread that talks to the keyboard |
 | `draft.rs` | What the keyboard has and what the user wants, kept apart |
 | `store.rs` | Backups, drafts, presets, settings |
+| `log.rs` | The diary for reports from other computers |
 | `preset.rs`, `ui/presets.rs` | Everything about a keyboard under one name |
 | `macros.rs` | Macro steps and their byte format |
 | `effects.rs` | On-screen version of the light effects |
@@ -36,7 +38,9 @@
 | `drawing.rs`, `stage.rs` | Drawings, and what the keys on the screen show |
 | `app.rs`, `ui/` | The window |
 
-The window never waits for the keyboard. It sends an `Order` to the worker and gets an `Event` back.
+The window never waits for the keyboard. It sends an `Order` to the worker and gets an `Event` back. An order to write or to copy always gets an answer, also when there is nobody to do it.
+
+A way to the keyboard that has failed once is never used again: the worker closes it and opens another one. Otherwise a keyboard that was unplugged for a moment would stay silent, because it looks the same to the system when it is back. Behind the dongle a keyboard calls only once when it connects. So the worker listens all the time, and it asks a keyboard that is known to answer every few seconds.
 
 Light and drawings reach the keyboard as soon as they change. Keys and macros wait in the draft for the button. Behind the dongle the keyboard may be asleep: then the newest order of each kind waits until it answers again. The app never replaces or deletes a drawing here with one from the keyboard, it only fills empty places.
 

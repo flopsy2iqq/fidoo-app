@@ -15,7 +15,7 @@ use crate::store::{self, Flashing, Settings, Store};
 use crate::ui::motion::{self, ease, enter, follow, progress, switch};
 use crate::ui::theme::{self, *};
 use crate::ui::{
-    device::DevicePage,
+    device::{DevicePage, only_older},
     install::{Install, Kind, Stage},
     keyboard, keys::KeysPage, keys::usb_code, light::LightPage, macros::MacroPage, presets::PresetPage, window,
 };
@@ -218,7 +218,7 @@ pub fn numbering(board: &Board, s: &Snapshot, newest: bool) -> &'static [Vendor]
 }
 
 /// Keys and macros on their way into the keyboard.
-type Keymap = (Vec<(Place, u16)>, Option<Vec<u8>>);
+pub type Keymap = (Vec<(Place, u16)>, Option<Vec<u8>>);
 
 struct Toast {
     text: String,
@@ -303,7 +303,8 @@ pub struct App {
 impl App {
     pub fn new(ctx: &egui::Context, store: Store, demo: Option<Example>, shot: Option<Shot>) -> Self {
         theme::install(ctx);
-        let settings = store.settings();
+        let mut settings = store.settings();
+        settings.open |= store.had_fidoo(Board::new(Model::Qk61V2).id);
         motion::set_calm(settings.calm);
         let work = match demo {
             Some(_) => None,
@@ -553,13 +554,12 @@ impl App {
                     }
                 }
                 Event::BackedUp(path) => {
-                    let waits = self.device.install.as_ref().is_some_and(|j| j.stage == Stage::Copying);
-                    match self.work.take().filter(|_| waits) {
-                        Some(work) => {
-                            self.copied(ctx, &work, path);
-                            self.work = Some(work);
-                        }
-                        None => self.say(tr("Копия сохранена", "Copy saved"), false),
+                    let waits = self.device.install.as_ref().is_some_and(Install::wants_copy);
+                    if waits && let Some(work) = self.work.take() {
+                        self.copied(ctx, &work, path);
+                        self.work = Some(work);
+                    } else {
+                        self.say(tr("Копия сохранена", "Copy saved"), false);
                     }
                 }
                 Event::Trouble(t) => {
@@ -589,6 +589,9 @@ impl App {
                     match &mut self.device.install {
                         // The keyboard may restart before it has answered.
                         Some(job) if matches!(job.stage, Stage::Opening { asked: Some(_) }) => {}
+                        // There is another copy, and the keymap can be sent again.
+                        Some(job) if job.stage == Stage::Copying && matches!(t, Trouble::Link(_)) => job.mute = true,
+                        Some(job) if job.stage == Stage::Restoring && matches!(t, Trouble::Link(_)) => job.resend = Some(Instant::now()),
                         Some(job) if matches!(job.stage, Stage::Copying | Stage::Restoring) => job.turn(Stage::Failed(text)),
                         _ => self.say(&text, true),
                     }
@@ -614,6 +617,10 @@ impl App {
         }
         if self.settings.keyboard.as_deref() != Some(board.id) {
             self.settings.keyboard = Some(board.id.into());
+            self.keep_settings();
+        }
+        if s.fidoo.is_some() && !self.settings.open {
+            self.settings.open = true;
             self.keep_settings();
         }
         match self.work.as_mut().filter(|w| w.board.model == board.model) {
@@ -691,11 +698,13 @@ impl App {
             if mine {
                 work.load(&copy, f.new_firmware);
                 let lost = work.draft.waiting() > 0;
+                let (keys, macros) = (work.draft.key_edits(), work.draft.macro_edit());
                 if lost {
                     self.writing = true;
-                    self.order(Order::Write { keys: work.draft.key_edits(), macros: work.draft.macro_edit(), switches: false });
+                    self.order(Order::Write { keys: keys.clone(), macros: macros.clone(), switches: false });
                 }
                 if let Some(job) = &mut self.device.install {
+                    job.back = Some((keys, macros));
                     job.turn(if lost { Stage::Restoring } else { Stage::Done });
                 }
             }
@@ -837,15 +846,16 @@ impl App {
                 (Page::Keys, tr("Клавиши", "Keys")),
                 (Page::Macros, tr("Макросы", "Macros")),
                 (Page::Presets, tr("Пресеты", "Presets")),
-                (Page::Device, tr("Клавиатура", "Keyboard")),
+                (Page::Device, tr("Настройки", "Settings")),
                 (Page::About, tr("О программе", "About")),
             ];
-            // Without a keyboard there is only the start screen and the last page.
-            let skip = if self.work.is_some() { 0 } else { pages.len() - 1 };
+            // Without a keyboard or its firmware there is only the start screen and the last page.
+            let closed = self.work.as_ref().is_none_or(|w| self.needs_firmware(w));
+            let skip = if closed { pages.len() - 1 } else { 0 };
             let row = Tabs::new(ui, "pages", 14.5);
             for (page, name) in pages.into_iter().skip(skip) {
                 if row.tab(ui, name, self.page == page).clicked() {
-                    let back = self.work.is_none() && self.page == page;
+                    let back = closed && self.page == page;
                     self.go(if back { Page::Light } else { page });
                 }
             }
@@ -981,7 +991,7 @@ impl App {
             ui.allocate_ui_with_layout(vec2(396.0, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 for b in boards {
                     if quiet(ui, b.name).clicked() {
-                        self.switch(ui.ctx(), Some(Example { model: b.model, fidoo: false }));
+                        self.switch(ui.ctx(), Some(Example { model: b.model, fidoo: b.model == Model::Qk61V2 }));
                     }
                 }
             });
@@ -1077,41 +1087,73 @@ impl App {
             && self.has_firmware()
     }
 
-    /// Whether to tell the owner of a QK61 V2 about the Fidoo firmware. They hear of it once, and not at all if they
-    /// have already installed something here: whoever goes back to the factory's firmware knows ours. The page of the
-    /// keys needs its height for the bar with the edits, so the offer stands above the lights only.
-    fn has_offer(&self, work: &Work) -> bool {
-        self.page == Page::Light
-            && work.board.model == Model::Qk61V2
-            && work.draft.base().fidoo.is_none()
-            && !self.settings.offered
-            && self.settings.flashing.is_none()
-            && self.device.install.is_none()
-            && self.has_firmware()
+    /// Whether the app stays closed until the Fidoo firmware is in the keyboard.
+    fn needs_firmware(&self, work: &Work) -> bool {
+        work.board.model == Model::Qk61V2 && work.draft.base().fidoo.is_none() && !self.settings.open && self.has_firmware()
     }
 
-    /// The offer does not come back after an answer.
-    pub fn stop_offering(&mut self) {
-        if !self.settings.offered {
-            self.settings.offered = true;
-            self.keep_settings();
-        }
+    /// The first thing that the owner of a QK61 V2 sees, and the only one until the firmware is in.
+    fn first_steps(&mut self, ui: &mut Ui, work: &Work) {
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() / 2.0 - 250.0).max(20.0));
+            sign(ui, 116.0, self.pressed(ui.ctx()).max(self.inviting(ui.ctx())));
+            ui.add_space(22.0);
+            if let Some(t) = self.trouble.clone() {
+                self.explain(ui, &t);
+                return;
+            }
+            let free = self.device.install.is_none();
+            if self.link != Link::Cable {
+                headline(ui, tr("Подключите клавиатуру кабелем", "Connect the keyboard by cable"));
+                paragraph(ui, tr(
+                    "Осталось поставить прошивку Fidoo, а она ставится только по кабелю. Переключатель на клавиатуре поставьте в режим кабеля.",
+                    "The Fidoo firmware is all that is missing, and it goes in over the cable only. Set the switch on the keyboard to cable mode.",
+                ));
+                // Only an installation that was cut off leaves a keyboard that does not start.
+                if self.settings.flashing.is_some() {
+                    ui.add_space(26.0);
+                    muted(ui, tr("Кабель вставлен, а клавиатура молчит?", "The cable is in, but the keyboard is silent?"));
+                    if quiet(ui, tr("Поставить прошивку ещё раз", "Install the firmware again")).clicked() && free {
+                        self.install(ui.ctx(), Kind::Fidoo);
+                    }
+                }
+                return;
+            }
+            headline(ui, tr("Поставьте прошивку Fidoo", "Install the Fidoo firmware"));
+            paragraph(ui, tr(
+                "С ней открывается вся программа: 56 новых режимов, игры, рисунки, время сна и настройка через донгл. Раскладка, макросы и подсветка сначала сохранятся, а потом вернутся на место.",
+                "It opens the whole app: 56 new modes, games, drawings, sleep times and settings over the dongle. The keymap, macros and lighting are saved first and come back afterwards.",
+            ));
+            ui.add_space(22.0);
+            if primary(ui, tr("Это QK61 V2, установить", "It is a QK61 V2, install")).clicked() && free {
+                self.install(ui.ctx(), Kind::Fidoo);
+            }
+            ui.add_space(14.0);
+            muted(ui, tr(
+                "Прошивка своя, не от CIDOO, и пока пробная. Заводскую можно вернуть в настройках.",
+                "The firmware is our own, not CIDOO's, and still a trial build. The factory's can be brought back in the settings.",
+            ));
+            if let Some(text) = only_older(work) {
+                muted(ui, text);
+            }
+            ui.add_space(22.0);
+            muted(ui, tr(
+                "У QK61 V2 справа индикатор из трёх огоньков. Если его нет, ставить эту прошивку нельзя.",
+                "A QK61 V2 has an indicator of three lights on the right. Without it, this firmware must not go in.",
+            ));
+            if link(ui, tr("У меня первая QK61", "Mine is the first QK61")).clicked() && free {
+                self.settings.open = true;
+                self.keep_settings();
+            }
+        });
     }
 
     /// Why there is no link, or that there is a newer firmware. Stands above the pages.
-    fn notice(&mut self, ui: &mut Ui, offer: bool) {
+    fn notice(&mut self, ui: &mut Ui) {
         let (text, blocked) = match &self.trouble {
             Some(Trouble::NoAccess { dongle, .. }) if cfg!(target_os = "linux") => (blocked(*dongle).to_owned(), true),
             Some(Trouble::TooOld(v)) => (format!("{} {v}", tr("Прошивка слишком старая, протокол VIA", "The firmware is too old, VIA protocol")), false),
             Some(_) => (tr("Клавиатура занята: закройте VIA и вкладки с ней", "The keyboard is busy: close VIA and its browser tabs").to_owned(), false),
-            None if offer => (
-                tr(
-                    "Для QK61 V2 есть прошивка Fidoo: ещё 56 режимов, заряд в процентах и настройка без кабеля",
-                    "There is a Fidoo firmware for the QK61 V2: 56 more modes, battery level and settings without a cable",
-                )
-                .to_owned(),
-                false,
-            ),
             None => (tr("Для клавиатуры есть новая прошивка Fidoo", "There is a newer Fidoo firmware for the keyboard").to_owned(), false),
         };
         ui.horizontal_centered(|ui| {
@@ -1121,14 +1163,6 @@ impl App {
                     self.allow(ui);
                     if quiet(ui, tr("Скопировать команду", "Copy the command")).clicked() {
                         ui.ctx().copy_text(access::command());
-                    }
-                } else if self.trouble.is_none() && offer {
-                    if primary(ui, tr("Подробнее", "Learn more")).clicked() {
-                        self.stop_offering();
-                        self.go(Page::Device);
-                    }
-                    if quiet(ui, tr("Не показывать", "Dismiss")).clicked() {
-                        self.stop_offering();
                     }
                 } else if self.trouble.is_none() {
                     if primary(ui, tr("Обновить", "Update")).clicked() {
@@ -1478,11 +1512,20 @@ impl App {
             return;
         };
         work.vendor = numbering(&work.board, work.draft.base(), self.settings.new_firmware && self.demo.is_none());
+        if self.needs_firmware(&work) {
+            let frame = Frame::new().fill(BACK).inner_margin(Margin::symmetric(24, 0));
+            egui::CentralPanel::default().frame(frame).show(ui, |ui| match self.page {
+                Page::About => self.about_page(ui),
+                _ => self.first_steps(ui, &work),
+            });
+            self.install_dialog(ctx, &mut work);
+            self.work = Some(work);
+            return;
+        }
         self.attend(&work);
-        let offer = self.has_offer(&work);
-        if self.trouble.is_some() || offer || self.has_news(&work) {
+        if self.trouble.is_some() || self.has_news(&work) {
             let frame = Frame::new().fill(PANEL).inner_margin(Margin::symmetric(24, 0));
-            Panel::top("notice").exact_size(EDITS).show_separator_line(false).frame(frame).show(ui, |ui| self.notice(ui, offer));
+            Panel::top("notice").exact_size(EDITS).show_separator_line(false).frame(frame).show(ui, |ui| self.notice(ui));
         }
         let light = work.draft.light_edits() != (None, None) || !work.unsent().is_empty();
         // A keyboard that is only asleep gets the light by itself.

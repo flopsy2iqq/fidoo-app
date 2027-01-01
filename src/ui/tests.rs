@@ -5,9 +5,9 @@ use crate::board::{Board, Model};
 use crate::draft::{Light, Place, Spot};
 use crate::keycodes::{ALT, Action, CTRL, Codec, RIGHT, SHIFT};
 use crate::stage::Source;
-use crate::store::{Flashing, Store, now, temporary};
+use crate::store::{Flashing, Settings, Store, now, temporary};
 use crate::ui::install::Stage;
-use crate::worker::Example;
+use crate::worker::{Example, Screen, Worker};
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::time::{Duration, Instant};
@@ -20,6 +20,8 @@ fn open(model: Model, name: &str) -> (Window, Store) {
 
 fn open_with(example: Example, name: &str) -> (Window, Store) {
     let store = temporary(name);
+    // Most of the tests are about what comes after the first steps.
+    store.save_settings(&Settings { open: true, ..Default::default() }).unwrap();
     (open_in(example, &store), store)
 }
 
@@ -386,40 +388,90 @@ fn a_newer_firmware_is_offered_on_every_page_until_the_user_says_later() {
     assert_eq!(store.settings().later, Some(crate::firmware::own_date()));
 }
 
+const INSTALL: &str = "Это QK61 V2, установить";
+
 #[test]
-fn the_firmware_is_offered_once_and_only_to_a_qk61_v2_without_it() {
-    let offer = "Для QK61 V2 есть прошивка Fidoo: ещё 56 режимов, заряд в процентах и настройка без кабеля";
-    for (example, name) in [
-        (FIDOO, "ui-offer-has"),
-        (Example { model: Model::Qk61V1, fidoo: false }, "ui-offer-v1"),
-        (Example { model: Model::Qk75, fidoo: false }, "ui-offer-75"),
-    ] {
-        assert!(open_with(example, name).0.query_by_label(offer).is_none(), "{name}");
+fn nothing_opens_before_the_firmware_is_in() {
+    let (store, factory) = (temporary("ui-first"), Example { fidoo: false, ..FIDOO });
+    let mut w = open_in(factory, &store);
+    let tabs = |w: &Window| ["Подсветка", "Клавиши", "Настройки"].map(|t| w.query_by_label(t).is_some());
+    assert_eq!(tabs(&w), [false; 3]);
+    assert!(w.query_by_label(INSTALL).is_some());
+    // Language and version can be had all the same, and the same click leads back.
+    click(&mut w, "О программе");
+    assert!(w.query_by_label(INSTALL).is_none() && w.query_by_label("Язык").is_some());
+    click(&mut w, "О программе");
+
+    click(&mut w, INSTALL);
+    wait(&mut w, |a| matches!(stage(a), Some(Stage::Opening { .. })));
+    click(&mut w, "Отмена");
+    wait(&mut w, |a| a.device.install.is_none());
+    assert_eq!(tabs(&w), [false; 3], "whoever cancels is still at the beginning");
+
+    click(&mut w, INSTALL);
+    wait(&mut w, |a| stage(a) == Some(&Stage::Done));
+    click(&mut w, "Готово");
+    wait(&mut w, |a| a.device.install.is_none());
+    assert_eq!(tabs(&w), [true; 3]);
+    assert!(store.settings().open);
+    drop(w);
+    // Whoever goes back to the factory's firmware knows ours and is not locked out.
+    assert_eq!(tabs(&open_in(factory, &store)), [true; 3]);
+}
+
+#[test]
+fn only_a_qk61_v2_has_to_take_the_firmware() {
+    for (model, name) in [(Model::Qk61V1, "ui-first-v1"), (Model::Qk75, "ui-first-75")] {
+        let w = open_in(Example { model, fidoo: false }, &temporary(name));
+        assert!(w.query_by_label(INSTALL).is_none() && w.query_by_label("Настройки").is_some(), "{name}");
     }
-
-    let (mut w, store) = open(Model::Qk61V2, "ui-offer-no");
-    settle(&mut w);
-    assert!(w.query_by_label(offer).is_some());
-    click(&mut w, "Клавиши");
-    assert!(w.query_by_label(offer).is_none());
-    w.state_mut().as_mut().unwrap().go(Page::Light);
-    settle(&mut w);
-    click(&mut w, "Не показывать");
-    assert!(w.query_by_label(offer).is_none());
-    assert!(store.settings().offered);
-
-    let (mut w, store) = open(Model::Qk61V2, "ui-offer-yes");
-    settle(&mut w);
-    click(&mut w, "Подробнее");
-    assert!(w.query_by_label("Установить прошивку Fidoo").is_some());
-    w.state_mut().as_mut().unwrap().go(Page::Light);
-    settle(&mut w);
-    assert!(w.query_by_label(offer).is_none());
-    assert!(store.settings().offered);
-    // The answer holds after a restart.
+    // The first QK61 may have the same USB id.
+    let store = temporary("ui-first-same");
     let mut w = open_in(Example { model: Model::Qk61V2, fidoo: false }, &store);
-    settle(&mut w);
-    assert!(w.query_by_label(offer).is_none());
+    click(&mut w, "У меня первая QK61");
+    assert!(w.query_by_label(INSTALL).is_none() && w.query_by_label("Настройки").is_some());
+    assert!(store.settings().open);
+}
+
+/// Those who have gone back with an older version of the app.
+#[test]
+fn a_copy_with_the_firmware_in_it_opens_the_app_too() {
+    let (w, store) = open_with(FIDOO, "ui-first-copy");
+    store.backup(app(&w).work().unwrap().draft.base()).unwrap();
+    drop(w);
+    store.save_settings(&Settings::default()).unwrap();
+    let w = open_in(Example { fidoo: false, ..FIDOO }, &store);
+    assert!(w.query_by_label(INSTALL).is_none());
+}
+
+#[test]
+fn saving_a_copy_by_hand_closes_nothing() {
+    let (mut w, store) = open_with(FIDOO, "ui-copy");
+    device_page(&mut w);
+    let before = store.backups("qk61-v2").len();
+    click(&mut w, "Сохранить копию");
+    let limit = Instant::now() + Duration::from_secs(10);
+    while w.query_by_label("Копия сохранена").is_none() {
+        assert!(Instant::now() < limit, "nobody says that the copy is there");
+        w.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(store.backups("qk61-v2").len(), before + 1);
+    assert!(app(&w).work().is_some(), "the keyboard is still on the screen");
+}
+
+/// The thread has got stuck, or the system keeps the answer of the keyboard to itself.
+#[test]
+fn a_keyboard_that_does_not_answer_does_not_hold_up_the_installation() {
+    let (mut w, store) = open(Model::Qk61V2, "ui-mute");
+    let ((orders, _queue), (_sink, events)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    w.state_mut().as_mut().unwrap().worker = Worker { orders, events, screen: Screen::default(), closing: Default::default() };
+    device_page(&mut w);
+    say_it_is_a_v2(&mut w);
+    click(&mut w, "Установить прошивку Fidoo");
+    wait(&mut w, |a| stage(a) == Some(&Stage::Copying));
+    wait(&mut w, |a| matches!(stage(a), Some(Stage::Opening { .. })));
+    assert!(store.settings().flashing.unwrap().copy.is_file());
 }
 
 fn stage(a: &App) -> Option<&Stage> {

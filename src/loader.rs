@@ -2,6 +2,7 @@
 //! restarts the keyboard by itself.
 
 use crate::i18n::tr;
+use crate::log;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -9,14 +10,16 @@ use std::time::{Duration, Instant};
 /// What the thread that waits for the loader has to tell.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Step {
-    /// The loader is there, and the file is on its way.
+    /// The loader is there, and the file is on its way. Afterwards: it has opened once more.
     Open,
-    /// The loader has got everything and has restarted the keyboard.
+    /// The loader is gone. Usually it has got everything and has restarted the keyboard, but it looks the same when
+    /// somebody pulls the cable.
     Closed,
     Failed(String),
 }
 
-/// Waits until the loader opens, unless told to stop, and puts the file there.
+/// Waits until the loader opens, unless told to stop, and puts the file there. Then it goes on looking until it is told
+/// to stop: the loader starts before every firmware, and with Esc still down it opens once more.
 pub fn install(file: &Path, stop: &AtomicBool, tell: impl Fn(Step)) {
     while !stop.load(Relaxed) && !system::is_here() {
         std::thread::sleep(Duration::from_millis(200));
@@ -24,11 +27,27 @@ pub fn install(file: &Path, stop: &AtomicBool, tell: impl Fn(Step)) {
     if stop.load(Relaxed) {
         return;
     }
+    log::note("the loader is open");
     tell(Step::Open);
-    tell(match put(file) {
-        Ok(()) => Step::Closed,
-        Err(e) => Step::Failed(e),
-    });
+    if let Err(e) = put(file) {
+        log::note(format_args!("the loader has not taken the file: {e}"));
+        return tell(Step::Failed(e));
+    }
+    tell(Step::Closed);
+    follow(stop, system::is_here, tell);
+}
+
+/// Tells when the loader opens and closes again.
+fn follow(stop: &AtomicBool, is_here: impl Fn() -> bool, tell: impl Fn(Step)) {
+    let mut open = false;
+    while !stop.load(Relaxed) {
+        let now = is_here();
+        if now != std::mem::replace(&mut open, now) {
+            log::note(if now { "the loader is open once more" } else { "the loader is gone" });
+            tell(if now { Step::Open } else { Step::Closed });
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// The same for a keyboard that is only an example.
@@ -45,10 +64,12 @@ pub fn pretend(stop: &AtomicBool, tell: impl Fn(Step)) {
 
 fn put(file: &Path) -> Result<(), String> {
     let copied = system::copy(file);
+    log::note(format_args!("the copy to the loader: {copied:?}"));
     // The loader may restart before the system has finished its list of files. So its end counts, not what the system
     // says about the copy.
     let patience = Duration::from_secs(if copied.is_ok() { 40 } else { 8 });
     if within(patience, || (!system::is_here()).then_some(())).is_some() {
+        log::note("the loader is gone");
         return Ok(());
     }
     Err(copied.err().unwrap_or_else(|| tr("загрузчик взял файл, но не закрылся", "the loader took the file but did not close").into()))
@@ -128,7 +149,29 @@ mod system {
 
     pub fn copy(file: &Path) -> Result<(), String> {
         let drive = within(Duration::from_secs(60), drive).ok_or_else(no_drive)?;
-        std::fs::copy(file, drive.join(file.file_name().unwrap_or_default())).map(drop).map_err(|e| e.to_string())
+        // Windows puts a folder of its own on every drive that it sees. The loader writes what comes as it comes, so the
+        // firmware waits until that is over.
+        within(Duration::from_secs(2), || drive.join("System Volume Information").exists().then_some(()));
+        std::thread::sleep(Duration::from_millis(500));
+        let mut tries = 3;
+        loop {
+            tries -= 1;
+            let Err(e) = place(file, &drive) else { return Ok(()) };
+            log::note(format_args!("the copy has failed: {e}"));
+            // A loader that has got everything is gone by then, whatever the system says about the copy.
+            std::thread::sleep(Duration::from_secs(1));
+            if tries == 0 || !is_here() {
+                return Err(e.to_string());
+            }
+        }
+    }
+
+    pub fn place(file: &Path, drive: &Path) -> std::io::Result<()> {
+        let to = drive.join(file.file_name().unwrap_or_default());
+        std::fs::copy(file, &to)?;
+        // The system may keep the end of it to itself for a while. The loader may be gone already, and that is fine.
+        let _ = std::fs::OpenOptions::new().write(true).open(&to).and_then(|f| f.sync_all());
+        Ok(())
     }
 }
 
@@ -216,6 +259,30 @@ mod tests {
         assert!(system::plugged("ROOT\\VOLMGR") && !system::plugged("USB\\VID_03EB&PID_FFFF"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_file_arrives_as_it_is() {
+        let dir = crate::store::temporary("loader").dir().to_owned();
+        std::fs::create_dir_all(dir.join("drive")).unwrap();
+        let (file, bytes) = (dir.join("firmware.bin"), [7u8; 70_000]);
+        std::fs::write(&file, bytes).unwrap();
+        system::place(&file, &dir.join("drive")).unwrap();
+        assert_eq!(std::fs::read(dir.join("drive").join("firmware.bin")).unwrap(), bytes);
+        assert!(system::place(&file, &dir.join("nowhere")).is_err());
+    }
+
+    #[test]
+    fn a_loader_that_opens_once_more_is_noticed() {
+        let (stop, looks, heard) = (AtomicBool::new(false), std::cell::Cell::new(0), std::cell::RefCell::new(vec![]));
+        let is_here = || {
+            looks.set(looks.get() + 1);
+            stop.store(looks.get() == 7, Relaxed);
+            (3..5).contains(&looks.get())
+        };
+        follow(&stop, is_here, |s| heard.borrow_mut().push(s));
+        assert_eq!(heard.take(), [Step::Open, Step::Closed]);
+    }
+
     #[test]
     fn nobody_waits_for_ever() {
         let stop = AtomicBool::new(true);
@@ -243,8 +310,8 @@ mod tests {
                 install(Path::new(&file), &stop, |step| {
                     println!("{:7.3} {step:?}", start.elapsed().as_secs_f64());
                     assert!(!matches!(step, Step::Failed(_)));
+                    stop.store(step == Step::Closed, Relaxed);
                 });
-                stop.store(true, Relaxed);
             });
             within(Duration::from_secs(60), || stop.load(Relaxed).then_some(()));
             stop.store(true, Relaxed);

@@ -14,6 +14,7 @@ mod i18n;
 mod keycodes;
 mod lamps;
 mod loader;
+mod log;
 mod macros;
 mod preset;
 mod sound;
@@ -70,6 +71,9 @@ fn main() -> eframe::Result {
         frame: after("--frame").and_then(|n| n.parse().ok()).unwrap_or(110),
     });
     let store = if demo.is_some() { app::demo_store() } else { Store::open() };
+    if demo.is_none() {
+        log::open(store.dir());
+    }
     let asked = after("--lang").map(|l| l == "ru").or(store.settings().russian);
     i18n::set_russian(asked.unwrap_or_else(|| {
         let system = sys_locale::get_locale().unwrap_or_default();

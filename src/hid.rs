@@ -1,10 +1,12 @@
 //! Finding the keyboard and talking to its raw HID interface, or to the lamps and media keys of its dongle.
 
 use crate::board::{Board, DONGLE, Model};
+use crate::firmware::dotted;
 use crate::lamps::{CODES, Lamps, Wire};
 use crate::via::{Error, PACKET, Result, Transport};
 use hidapi::{HidApi, HidDevice};
 use std::ffi::CString;
+use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -29,11 +31,28 @@ pub enum Found {
     },
 }
 
+impl fmt::Display for Found {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Found::Nothing => f.write_str("nothing"),
+            Found::Dongle { door } => write!(f, "the dongle, with a way through it: {}", door.is_some()),
+            Found::Cable { model, version, .. } => write!(f, "{model:?} on the cable, firmware {}", dotted(*version)),
+        }
+    }
+}
+
 /// What of the dongle carries the talk: the keyboards, for their lamps, and the media keys.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Door {
     keyboards: Vec<CString>,
     media: CString,
+}
+
+#[cfg(test)]
+impl Door {
+    pub fn example() -> Door {
+        Door { keyboards: vec![c"keys".into()], media: c"media".into() }
+    }
 }
 
 pub struct Finder {
@@ -83,7 +102,10 @@ impl Finder {
     }
 
     pub fn open(&self, path: &CString) -> Result<Link> {
-        self.api.open_path(path).map(Link).map_err(io)
+        let mut link = self.api.open_path(path).map(Link).map_err(io)?;
+        // Windows also opens what it lets nobody read, and then no answer would ever come.
+        link.receive(Duration::ZERO)?;
+        Ok(link)
     }
 
     /// Opens the way through the dongle. Whether anybody is there shows the first question.

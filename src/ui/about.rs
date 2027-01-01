@@ -4,6 +4,7 @@ use super::motion;
 use super::theme::*;
 use crate::app::{App, open_outside};
 use crate::i18n::{is_russian, set_russian, tr};
+use crate::log;
 use crate::update::{State, Version};
 use eframe::egui::{self, RichText, Ui, vec2};
 
@@ -159,5 +160,17 @@ impl App {
             "Независимый проект под лицензией MIT. С CIDOO не связан.",
             "An independent project under the MIT licence. Not affiliated with CIDOO.",
         ));
+        let diary = log::path(self.store.dir());
+        if diary.is_file() {
+            ui.horizontal(|ui| {
+                if link(ui, tr("Открыть журнал", "Open the diary")).clicked() {
+                    open_outside(diary.as_os_str());
+                }
+                muted(ui, tr(
+                    "Если что-то не работает, пришлите его автору. Клавиш и макросов в нём нет.",
+                    "If something does not work, send it to the author. There are no keys or macros in it.",
+                ));
+            });
+        }
     }
 }

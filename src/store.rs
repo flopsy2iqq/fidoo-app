@@ -29,8 +29,9 @@ pub struct Settings {
     pub flashing: Option<Flashing>,
     /// The build of the Fidoo firmware that the user does not want to hear about now.
     pub later: Option<[u8; 3]>,
-    /// The user of a QK61 V2 with the factory's firmware has heard that there is ours.
-    pub offered: bool,
+    /// The app opens with the factory's firmware in a QK61 V2 too. At first it does not, but the Fidoo firmware has been
+    /// in the keyboard, so whoever has the other one wants it, or the keyboard is the first QK61 with the same USB id.
+    pub open: bool,
     /// The equaliser does not listen to the computer.
     pub deaf: bool,
     /// The app does not look for newer versions of itself.
@@ -180,6 +181,11 @@ impl Store {
         files
             .filter(move |p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&start)))
             .filter_map(|path| read(&path).ok().map(|s| (path, s)))
+    }
+
+    /// Whether the Fidoo firmware has ever been in this keyboard, as far as the copies tell.
+    pub fn had_fidoo(&self, keyboard: &str) -> bool {
+        self.copies(keyboard).any(|(_, s)| s.fidoo.is_some())
     }
 
     /// Whether one of the copies already holds these keys and macros.

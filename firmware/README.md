@@ -9,13 +9,13 @@ A replacement for the factory firmware of the CIDOO QK61 V2. It is the [open QMK
 - the battery level in percent;
 - times of your own after which the lights go out and the keyboard falls asleep, or never does.
 
-**This is a trial build.** It passes every check below, but so far it has run on one real keyboard only.
+**This is a trial build.** It passes every check below, but so far it has run on three real keyboards only.
 
 It is only for the QK61 **V2**. Other models have other wiring.
 
 ## Installing it and going back
 
-Fidoo App does both on its Keyboard page: it fetches the right file, compares its checksum, saves a copy of the keymap and shows the steps. By hand:
+Fidoo App does both, the first time on its start screen and later on its Settings page: it fetches the right file, compares its checksum, saves a copy of the keymap and shows the steps. By hand:
 
 1. Save the keymap to a file. Flashing may erase it.
 2. Unplug the cable and set the switch on the keyboard to cable mode.

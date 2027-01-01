@@ -128,8 +128,8 @@ impl App {
             let is_old = work.draft.base().fidoo.as_ref().is_some_and(|f| f.build < STEERED);
             muted(ui, if is_old {
                 tr(
-                    "Пока это работает только на экране: клавиатуре нужна новая прошивка, она на странице «Клавиатура».",
-                    "For now this works only on the screen: the keyboard needs the new firmware from the Keyboard page.",
+                    "Пока это работает только на экране: клавиатуре нужна новая прошивка, она на странице «Настройки».",
+                    "For now this works only on the screen: the keyboard needs the new firmware from the Settings page.",
                 )
             } else {
                 tr(

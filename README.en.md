@@ -72,20 +72,22 @@ The factory firmware has its limits, so the QK61 V2 has one of ours:
 | Battery level on the computer | no | in percent |
 | Sleep time | fixed | from a minute to never |
 
-**It is still a trial build:** so far it has run on two real QK61 V2. It leaves the keyboard's loader alone, so the factory firmware goes back in the same way. With Esc held down the loader opens even if the firmware does not start.
+**It is still a trial build:** so far it has run on three real QK61 V2. It leaves the keyboard's loader alone, so the factory firmware goes back in the same way. With Esc held down the loader opens even if the firmware does not start.
 
 There are two factory versions to go back to:
 
 - **0.0.6**, the newest one known. CIDOO has not published it: the file was read out of a keyboard that was sold with it, and it lies [apart from the app](https://github.com/flopsy2iqq/fidoo-app/releases/tag/qk61-v2-0.0.6).
 - **0.0.2** of 7 November 2024, the only one CIDOO has published itself. The app takes it from CIDOO's site.
 
-The Keyboard page shows which one you have.
+The Settings page shows which one you have. A factory firmware newer than 0.0.6, such as 0.0.7, cannot be brought back: the app does not have its file.
 
-One button on the Keyboard page installs it, the same way on Windows and on Linux:
+While a QK61 V2 has the factory firmware, the app begins with the installation of Fidoo, and the rest opens after it. It is one button, the same on Windows and on Linux:
 
 1. The app downloads the file and checks it, then saves a copy of the keymap, macros and lighting.
 2. You hold Esc on the keyboard. Its loader opens in no other way, so the app cannot do this for you. A keyboard with the Fidoo firmware restarts by itself. With the factory firmware you unplug the cable, press Esc and plug the cable in again while holding it.
 3. The app writes the firmware and puts the keymap, macros, lighting, drawings and sleep times back.
+
+Whoever goes back to the factory firmware later is not locked out: Fidoo can be installed again on the Settings page.
 
 The source and the checks are described in [firmware](firmware/README.md). There is no such firmware for the QK75 and the QK61 V1 yet.
 
@@ -111,6 +113,8 @@ printf 'KERNEL=="hidraw*", ATTRS{idVendor}=="36b0", TAG+="uaccess"\nKERNEL=="hid
 ## Where files are kept
 
 Copies and drafts are in `%APPDATA%\fidoo-app` on Windows and `~/.local/share/fidoo-app` on Linux. To carry everything with you, create a `fidoo-data` folder next to the program and it will use that.
+
+The diary `log.txt` lies there too: what was plugged in, what the system has refused, how far an installation has got. If something does not work, attach it to your report. It holds no keys and no macros. The About page opens it.
 
 ## What has been tested
 
