@@ -41,7 +41,13 @@ No keyboard at hand? Any model can be opened as an example from the first screen
 
 **Macros.** Text, shortcuts and pauses are put together from plain steps.
 
-**Copies.** Save a keymap or a whole preset to a file, share it, or bring an old one back.
+**Sharing.** Layers and lighting can be passed on in a file: there is a "Share" link on the Keys, Lighting and Presets pages. You pick what goes into the file: the lighting, each layer on its own, macros, sleep times. Macros do not go along by themselves, because people keep passwords in them.
+
+![Settings from a file](docs/share.en.png)
+
+Drop a file from somebody else on the window of the app, or open it on the Presets page. You see what is in it and how many keys change, and only what you leave picked is taken. Your macros stay and theirs go to free places, and your settings from before wait on the card "As it was". A file fits the same model of keyboard, and both of you need version 0.1.9 or later.
+
+**Copies.** Save a whole keymap, or bring an old one back.
 
 **Firmware.** For the QK61 V2 the app downloads the Fidoo firmware or the factory's, checks its checksum, installs it and puts the keymap and lighting back.
 

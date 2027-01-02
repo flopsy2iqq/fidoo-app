@@ -1,13 +1,11 @@
-**Новое в 0.1.8: установка прошивки проще и надёжнее, донгл находится сразу.**
+**Новое в 0.1.9: слоями и подсветкой можно делиться.**
 
-- **Прошивка с первого экрана.** Пока в QK61 V2 заводская прошивка, программа начинается с установки Fidoo: одна кнопка, искать её больше не нужно. Остальное открывается после неё. Кто потом вернёт заводскую, тому программа остаётся открытой.
-- **Установка больше не зависает.** Если клавиатура не ответила при сохранении копии, берётся раскладка, прочитанная при подключении. Если Esc осталась зажатой и загрузчик открылся снова, программа скажет об этом. Оборванная связь открывается заново сама.
-- **Донгл отвечает без переподключения.** Раньше программа могла пропустить клавиатуру, которую только что перевели на донгл, и ждать до минуты. Теперь находит её за несколько секунд, на Windows и на Linux.
-- **Страница «Клавиатура» теперь называется «Настройки».**
-- Кнопка «Сохранить копию» больше не закрывает клавиатуру на экране.
-- На странице «О программе» есть журнал для сообщений об ошибках. Клавиш и макросов в нём нет.
+- **В файл.** Ссылка «Поделиться» есть на страницах «Клавиши», «Подсветка» и «Пресеты». Отметьте, что положить: подсветку, каждый слой отдельно, макросы, время сна.
+- **Из файла.** Бросьте файл друга на окно программы. Она покажет, что в нём и сколько клавиш сменится, и возьмёт только отмеченное. Прежнее останется карточкой «Как было».
+- **Чужое не портит своё.** Ваши макросы остаются, чужие ложатся на свободные места. Клавиши, которые стирают память, из файла не берутся.
+- **Макросы сами в файл не попадают**, потому что в них бывают пароли.
 
-Прошивка прежняя, от 28 декабря: если она уже стоит, ставить её заново не нужно.
+Файл подходит к той же модели клавиатуры, версия 0.1.9 нужна обоим. Прошивка прежняя, от 28 декабря: если она уже стоит, ставить её заново не нужно.
 
 С прошивкой Fidoo кабель для настроек не нужен: подсветка, клавиши, макросы, рисунки и пресеты меняются и через донгл.
 
@@ -36,16 +34,14 @@ Fidoo App настраивает клавиатуры CIDOO QK61 V1, QK61 V2 и 
 
 ---
 
-**New in 0.1.8: the firmware installs more simply and more reliably, and the dongle is found at once.**
+**New in 0.1.9: layers and lighting can be shared.**
 
-- **The firmware from the first screen.** While a QK61 V2 has the factory firmware, the app begins with the installation of Fidoo: one button, and nobody has to look for it. The rest opens after it. Whoever goes back to the factory's later is not locked out.
-- **The installation no longer hangs.** If the keyboard does not answer while the copy is being made, the keymap that was read on connection is used. If Esc is still down and the loader opens once more, the app says so. A broken link opens anew by itself.
-- **The dongle answers without being plugged in again.** The app could miss a keyboard that had just been switched to the dongle and wait for up to a minute. Now it finds it within seconds, on Windows and on Linux.
-- **The Keyboard page is now called Settings.**
-- The button "Save a copy" no longer closes the keyboard on the screen.
-- The About page has a diary for bug reports. It holds no keys and no macros.
+- **Into a file.** There is a "Share" link on the Keys, Lighting and Presets pages. Pick what goes along: the lighting, each layer on its own, macros, sleep times.
+- **Out of a file.** Drop a file from a friend on the window. The app shows what is in it and how many keys change, and takes only what is picked. What you had stays as the card "As it was".
+- **Nothing of yours gets lost.** Your macros stay and theirs go to free places. Keys that erase the memory are left out.
+- **Macros do not go along by themselves**, because people keep passwords in them.
 
-The firmware is still that of 28 December: if it is in already, there is no need to install it again.
+A file fits the same model of keyboard, and both sides need version 0.1.9. The firmware is still that of 28 December: if it is in already, there is no need to install it again.
 
 With the Fidoo firmware no cable is needed for settings: lighting, keys, macros, drawings and presets change over the dongle too.
 

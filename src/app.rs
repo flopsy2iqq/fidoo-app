@@ -2,14 +2,14 @@
 
 use crate::access;
 use crate::board::{Board, Model, VENDOR_FIDOO, Vendor};
-use crate::draft::{Draft, Edits, Light, Place, Snapshot, Spot};
+use crate::draft::{Coming, Draft, Edits, Light, Place, Snapshot, Spot};
 use crate::drawing::{Drawing, SLOTS};
 use crate::effects;
 use crate::engine::{Facts, Grid, Picture};
 use crate::firmware::own_date;
 use crate::i18n::{is_russian, plural, tr};
 use crate::keycodes::{Action, Codec, Legend, Names, layer_name, typed};
-use crate::preset::{Presets, Which};
+use crate::preset::{Preset, Presets, Which};
 use crate::stage::Source;
 use crate::store::{self, Flashing, Settings, Store};
 use crate::ui::motion::{self, ease, enter, follow, progress, switch};
@@ -17,7 +17,7 @@ use crate::ui::theme::{self, *};
 use crate::ui::{
     device::{DevicePage, only_older},
     install::{Install, Kind, Stage},
-    keyboard, keys::KeysPage, keys::usb_code, light::LightPage, macros::MacroPage, presets::PresetPage, window,
+    keyboard, keys::KeysPage, keys::usb_code, light::LightPage, macros::MacroPage, presets::PresetPage, share::Sharing, window,
 };
 use crate::update::{State, Updater, Version};
 use crate::via::{Fidoo, channel};
@@ -121,9 +121,14 @@ impl Work {
         self.draft.load(copy, [numbering(&self.board, copy, newest), self.vendor]);
     }
 
-    /// Whether the screen shows the keys and macros of this copy. `newest` as for `load`.
-    pub fn shows(&self, copy: &Snapshot, newest: bool) -> bool {
-        self.draft.has(copy, [numbering(&self.board, copy, newest), self.vendor])
+    /// What this preset would bring to the keys and macros.
+    pub fn coming(&self, p: &Preset) -> Coming {
+        self.draft.coming(&p.all, [numbering(&self.board, &p.all, p.new_firmware), self.vendor], p.shared)
+    }
+
+    /// Whether the screen shows the keys and macros of this preset.
+    pub fn shows(&self, p: &Preset) -> bool {
+        self.draft.has(&self.coming(p))
     }
 
     /// Finds a place for the drawing of a preset: where it is already, then a free one, `was` before all others.
@@ -246,6 +251,8 @@ pub struct Shot {
     pub paint: bool,
     /// Installs the Fidoo firmware into the example.
     pub install: bool,
+    /// Opens the window for sharing, together with `ask` the one for a file of somebody else.
+    pub share: bool,
     /// There is a newer version of the app.
     pub news: bool,
     /// Which frame to save, to look at a movement halfway.
@@ -261,6 +268,7 @@ pub struct App {
     pub macros: MacroPage,
     pub presets: PresetPage,
     pub device: DevicePage,
+    pub sharing: Option<Sharing>,
     /// Undo was asked for while the draft was borrowed.
     pub undo: bool,
     page: Page,
@@ -330,6 +338,7 @@ impl App {
             macros: Default::default(),
             presets: Default::default(),
             device: Default::default(),
+            sharing: None,
             undo: false,
             trouble: None,
             allowing: None,
@@ -800,16 +809,20 @@ impl App {
                     let at = |layer, c| Place { layer, spot: Spot::Cell(c) };
                     w.draft.set(&[(at(0, cell), 0x2129), (at(2, 39), 0xA9), (at(2, 38), 0xAA)]);
                 }
-                self.asking = shot.ask;
+                self.asking = shot.ask && !shot.share;
             }
             if *frames == 6 && let Some(mut w) = self.work.take() {
                 let (effect, lamp, paint) = (shot.effect, shot.lamp, shot.paint);
+                let (share, ask) = (shot.share, shot.ask);
                 if shot.news {
                     self.update.state = State::Newer(Version::own());
                 }
                 self.show_off(&mut w, effect, lamp, paint);
                 if self.page == Page::Presets {
                     self.example_presets(&mut w);
+                }
+                if share {
+                    self.example_sharing(&mut w, ask);
                 }
                 self.work = Some(w);
             }
@@ -1544,6 +1557,11 @@ impl App {
         egui::CentralPanel::default().frame(frame).show(ui, |ui| self.body(ui, &mut work, bar));
         self.ask(ctx, &work);
         self.install_dialog(ctx, &mut work);
+        self.share_dialog(ctx, &mut work);
+        let alone = self.device.install.is_none() && !self.asking && self.sharing.as_ref().is_none_or(|s| s.leaving);
+        if alone {
+            self.take_dropped(ctx, &work);
+        }
         let typing = ctx.memory(|m| m.focused().is_some());
         let shortcut = !typing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
         if std::mem::take(&mut self.undo) || shortcut {
@@ -1554,7 +1572,7 @@ impl App {
             Page::Macros => self.macros.is_listening(),
             _ => false,
         };
-        if !typing && !catching && self.device.install.is_none() && let Some(n) = digit(ctx) {
+        if !typing && !catching && alone && let Some(n) = digit(ctx) {
             self.put_on(&mut work, Which::Mine(n));
         }
         self.work = Some(work);
@@ -1586,7 +1604,7 @@ fn digit(ctx: &egui::Context) -> Option<usize> {
 }
 
 /// What the app says when a preset is on.
-fn on(name: &str) -> String {
+pub fn on(name: &str) -> String {
     if is_russian() { format!("Включён пресет «{name}»") } else { format!("“{name}” is on") }
 }
 

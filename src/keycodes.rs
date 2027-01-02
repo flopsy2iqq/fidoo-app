@@ -5,6 +5,8 @@ use crate::i18n::{is_russian, tr};
 
 pub const NONE: u16 = 0x0000;
 pub const TRANSPARENT: u16 = 0x0001;
+/// Erases the memory of the keyboard together with the keymap.
+pub const ERASE: u16 = 0x7C03;
 /// Esc that types a tilde together with Shift.
 const GRAVE_ESC: u16 = 0x7C16;
 
@@ -254,7 +256,7 @@ const SPECIAL: &[Named] = &[
     (0x782A, "Spd −", "Подсветка: медленнее", "Backlight: slower"),
     (GRAVE_ESC, "Esc", "Esc, а с Shift или Win тильда", "Esc, with Shift or Win a tilde"),
     (0x7C73, "Word", "Заглавные до конца слова", "Capitals until the word ends"),
-    (0x7C03, "Erase", "Стереть память клавиатуры вместе с раскладкой", "Erase keyboard memory with the keymap"),
+    (ERASE, "Erase", "Стереть память клавиатуры вместе с раскладкой", "Erase keyboard memory with the keymap"),
     (0x7C00, "Boot", "Перезапустить клавиатуру", "Restart the keyboard"),
 ];
 

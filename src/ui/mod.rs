@@ -9,6 +9,7 @@ pub mod live;
 pub mod macros;
 pub mod motion;
 pub mod presets;
+pub mod share;
 #[cfg(test)]
 mod tests;
 pub mod theme;

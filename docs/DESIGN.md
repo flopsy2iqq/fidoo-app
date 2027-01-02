@@ -11,6 +11,7 @@
 7. A keyboard that comes back from the installer gets the copy from a minute before at once, and every key is compared afterwards. If the app was closed in between or the firmware was flashed by hand, the copy goes into the draft, and nothing is written before the answer. Lights, sleep times and the mode for Windows or the Mac come back at once in both cases.
 8. A QK61 V2 with the factory's firmware opens nothing but the installation of Fidoo's. It opens everything once that has been in the keyboard, also after going back to the factory's, or once the user says that it is the first QK61, which may have the same USB id.
 9. Putting a preset on is an answer already, so its keys are written without another question. What no preset holds is kept first, as the card "As it was".
+10. A file from somebody else changes nothing before the user has seen what is in it and picked what to take. Its macros never replace the user's own, and its keys that erase the memory, or might, are left out. Macros go into a file only when the user asks for them, because there may be a password in them.
 
 ## Parts
 
@@ -27,6 +28,7 @@
 | `store.rs` | Backups, drafts, presets, settings |
 | `log.rs` | The diary for reports from other computers |
 | `preset.rs`, `ui/presets.rs` | Everything about a keyboard under one name |
+| `ui/share.rs` | Parts of it in a file for others, and the window that opens such a file |
 | `macros.rs` | Macro steps and their byte format |
 | `effects.rs` | On-screen version of the light effects |
 | `update.rs` | Looks for a newer release of the app and puts it in the place of the running one |
@@ -43,6 +45,10 @@ The window never waits for the keyboard. It sends an `Order` to the worker and g
 A way to the keyboard that has failed once is never used again: the worker closes it and opens another one. Otherwise a keyboard that was unplugged for a moment would stay silent, because it looks the same to the system when it is back. Behind the dongle a keyboard calls only once when it connects. So the worker listens all the time, and it asks a keyboard that is known to answer every few seconds.
 
 Light and drawings reach the keyboard as soon as they change. Keys and macros wait in the draft for the button. Behind the dongle the keyboard may be asleep: then the newest order of each kind waits until it answers again. The app never replaces or deletes a drawing here with one from the keyboard, it only fills empty places.
+
+### Files for others
+
+`Preset::only` makes a preset of the chosen parts. A layer that is not in it has no keys, and a missing light is `None`. `fidoo` stays as long as there are keys, because it tells how the firmware of the sender numbers them. `Draft::joined` brings such a part in: a macro keeps its number if that place is free, gets another one if not, and the keys follow it. The file has an envelope around the preset, so that versions before 0.1.9, which knew only whole presets, refuse it.
 
 ### Updates
 

@@ -133,10 +133,74 @@ pub fn decode(buffer: &[u8], count: usize) -> Vec<Vec<Step>> {
     macros
 }
 
+/// The bytes of each macro as they lie in the memory.
+pub fn split(buffer: &[u8], count: usize) -> Vec<Vec<u8>> {
+    let mut macros: Vec<_> = buffer.split(|b| *b == 0).take(count).map(<[u8]>::to_vec).collect();
+    macros.resize(count, vec![]);
+    macros
+}
+
+/// The opposite of `split`, without the rest of the memory.
+pub fn chain(macros: &[Vec<u8>]) -> Vec<u8> {
+    macros.iter().flat_map(|m| m.iter().copied().chain([0])).collect()
+}
+
+/// Finds places for the macros of somebody else next to the `count` ones in the memory `mine`, and none of those is
+/// touched. Returns the number that each has got, and the new memory if it has changed. Empty macros and those for
+/// which there is no room have no number.
+pub fn beside(mine: &[u8], count: usize, theirs: &[Vec<u8>]) -> (Vec<Option<u8>>, Option<Vec<u8>>) {
+    let (mut list, mut places, mut changed) = (split(mine, count), vec![None; theirs.len()], false);
+    // At first each one tries to keep its number, then come those whose number is taken.
+    for keeps in [true, false] {
+        for (n, new) in theirs.iter().enumerate().filter(|(_, m)| !m.is_empty()) {
+            if places[n].is_some() {
+                continue;
+            }
+            places[n] = list.iter().position(|m| m == new).map(|at| at as u8);
+            let free = |at: &usize| list.get(*at).is_some_and(Vec::is_empty);
+            let place = if keeps { Some(n).filter(free) } else { (0..list.len()).find(free) };
+            let (None, Some(at)) = (places[n], place) else { continue };
+            list[at] = new.clone();
+            if chain(&list).len() > mine.len() {
+                list[at].clear();
+                continue;
+            }
+            (places[n], changed) = (Some(at as u8), true);
+        }
+    }
+    let memory = changed.then(|| {
+        let mut raw = chain(&list);
+        raw.resize(mine.len(), 0);
+        raw
+    });
+    (places, memory)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::keycodes::{CTRL, RIGHT, SHIFT};
+
+    #[test]
+    fn macros_of_somebody_else_find_places_next_to_the_own_ones() {
+        let theirs = |list: &[&str]| list.iter().map(|m| m.as_bytes().to_vec()).collect::<Vec<_>>();
+        let memory = |list: &[&str], size| {
+            let mut raw = chain(&theirs(list));
+            raw.resize(size, 0);
+            raw
+        };
+        let mine = memory(&["mine", "", "both", ""], 20);
+        let (places, new) = beside(&mine, 4, &theirs(&["a", "b", "", "both"]));
+        assert_eq!(places, [Some(3), Some(1), None, Some(2)], "b keeps its number, and nothing is stored twice");
+        assert_eq!(new, Some(memory(&["mine", "b", "both", "a"], 20)));
+        // Once they are there, nothing changes any more.
+        let (again, same) = beside(&new.unwrap(), 4, &theirs(&["a", "b", "", "both"]));
+        assert_eq!((again, same), (places, None));
+        // No free place, and no free bytes: the short one still goes in.
+        assert_eq!(beside(&memory(&["1", "2"], 9), 2, &theirs(&["x"])), (vec![None], None));
+        let (places, new) = beside(&memory(&["1234", "", ""], 9), 3, &theirs(&["", "too long", "ok"]));
+        assert_eq!((places, new), (vec![None, None, Some(2)], Some(memory(&["1234", "", "ok"], 9))));
+    }
 
     #[test]
     fn steps_survive_the_keyboard_format() {

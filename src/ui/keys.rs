@@ -148,6 +148,10 @@ impl App {
                 if work.draft.can_undo() && link(ui, tr("Отменить последнее", "Undo")).clicked() {
                     self.undo = true;
                 }
+                let hint = tr("Сохранить слои в файл для других", "Save the layers to a file for others");
+                if link(ui, tr("Поделиться", "Share")).on_hover_text(hint).clicked() {
+                    self.share_keys(work);
+                }
             });
         });
     }

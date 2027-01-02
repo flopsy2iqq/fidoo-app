@@ -41,7 +41,8 @@ impl MacroPage {
     }
 }
 
-fn summary(work: &Work, steps: &[Step]) -> String {
+/// The steps in one line.
+pub fn summary(work: &Work, steps: &[Step]) -> String {
     let names = work.names();
     let parts = steps.iter().map(|s| match s {
         Step::Text(t) => t.replace('\n', " "),

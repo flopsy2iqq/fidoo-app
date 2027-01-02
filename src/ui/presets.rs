@@ -4,14 +4,15 @@ use super::keyboard;
 use super::light::{DARK, FULL, OWN, STILL, beside, factory_lights, lamp_kind, seen, wardrobe};
 use super::motion::switch;
 use super::theme::*;
-use crate::app::{App, Work};
+use crate::app::{App, Work, on};
 use crate::board::Model;
-use crate::draft::{Light, Snapshot};
+use crate::draft::{Light, Snapshot, Spot};
 use crate::drawing::{Drawing, Start};
 use crate::effects;
 use crate::engine::{Facts, LAMPS, MODES, Picture, Rgb};
 use crate::i18n::tr;
-use crate::preset::{LONGEST_NAME, Preset, Which};
+use crate::keycodes::layer_name;
+use crate::preset::{LONGEST_NAME, Parts, Preset, Which};
 use crate::stage::{Act, LampAct, Source};
 use crate::store;
 use crate::worker::Order;
@@ -60,7 +61,7 @@ enum Wish {
     /// What there was before becomes a preset of its own.
     Keep,
     Rename(usize),
-    Export(usize),
+    Share(Option<usize>),
     Import,
     Delete(Which),
 }
@@ -107,7 +108,12 @@ fn alike(a: Option<Light>, b: Option<Light>) -> bool {
 impl App {
     /// All that the keyboard does and shows now, unwritten edits included.
     pub fn now(&self, work: &Work, name: String) -> Preset {
-        let all = Snapshot { date: store::now(), pictures: vec![], ..work.draft.whole() };
+        self.with_light(work, name, work.draft.light(), work.draft.lamp())
+    }
+
+    /// The same with other lights, such as those that only the screen shows.
+    pub fn with_light(&self, work: &Work, name: String, light: Option<Light>, lamp: Option<Light>) -> Preset {
+        let all = Snapshot { date: store::now(), pictures: vec![], light, lamp, ..work.draft.whole() };
         let is = |light: Option<Light>, lamp, id: &str| light.is_some_and(|l| wardrobe(Source::of(l.effect), lamp) == id);
         let writes = is(all.light, false, "ticker") || is(all.lamp, true, "lamp-morse");
         Preset {
@@ -117,6 +123,8 @@ impl App {
             text: writes.then(|| self.text().into()),
             own: is(all.lamp, true, "lamp-own").then(|| self.settings.own.unwrap_or(OWN)),
             all,
+            shared: false,
+            no_times: false,
         }
     }
 
@@ -130,23 +138,23 @@ impl App {
         let times = match (p.all.fidoo, work.draft.base().fidoo) {
             (Some(a), Some(b)) => {
                 let same_mode = a.mac.is_none() || b.mac.is_none() || a.mac == b.mac;
-                (a.dark, a.sleep) == (b.dark, b.sleep) && same_mode
+                p.times().is_none_or(|t| t == (b.dark, b.sleep)) && same_mode
             }
             _ => true,
         };
         alike(p.all.light, keys)
             && alike(p.all.lamp, lamp)
-            && picture(p.drawing.as_ref()) == picture(drawing(work, keys))
+            && (p.all.light.is_none() || picture(p.drawing.as_ref()) == picture(drawing(work, keys)))
             && p.text.as_deref().is_none_or(|t| t == self.text())
             && p.own.is_none_or(|o| o == self.settings.own.unwrap_or(OWN))
             && times
-            && work.shows(&p.all, p.new_firmware)
+            && work.shows(p)
     }
 
     /// Puts a preset on. What was there before stays at hand if no preset has it.
     pub fn put_on(&mut self, work: &mut Work, which: Which) {
         let Some(p) = work.presets.get(which).filter(|_| !self.is_writing()).cloned() else { return };
-        if !work.presets.list.iter().any(|q| self.is_on(work, q)) {
+        if !work.presets.list.iter().any(|q| !q.shared && self.is_on(work, q)) {
             work.presets.before = Some(self.now(work, tr("Как было", "As it was").into()));
         }
         work.presets.last = match which {
@@ -154,9 +162,19 @@ impl App {
             Which::Before => None,
         };
         self.keep_presets(work);
-        let lit = self.wear(work, &p);
-        work.load(&p.all, p.new_firmware);
-        self.write_preset(work, p.name);
+        let (lit, edited) = (self.wear(work, &p), work.draft.waiting() > 0);
+        let (new, is_new) = (work.coming(&p), !work.shows(&p));
+        if is_new {
+            work.draft.bring(new);
+        }
+        // A part leaves the edits that the user has not written yet, so it does not write them either.
+        if !p.shared || !edited {
+            self.write_preset(work, p.name);
+        } else if is_new {
+            self.say(tr("Клавиши ждут в черновике вместе с вашими правками", "The keys wait in the draft together with your own edits"), false);
+        } else {
+            self.say(&on(&p.name), false);
+        }
         if !lit {
             self.say(
                 tr(
@@ -200,8 +218,8 @@ impl App {
             self.light_lamp(work, lamp);
         }
         if let (Some(new), Some(mut now)) = (p.all.fidoo, work.draft.base().fidoo) {
-            if (new.dark, new.sleep) != (now.dark, now.sleep) {
-                (now.dark, now.sleep) = (new.dark, new.sleep);
+            if let Some(times) = p.times().filter(|t| *t != (now.dark, now.sleep)) {
+                (now.dark, now.sleep) = times;
                 self.send_extra(work, Order::Sleep { dark: now.dark, sleep: now.sleep });
             }
             if let (Some(mac), true) = (new.mac, now.mac.is_some_and(|m| Some(m) != new.mac)) {
@@ -214,7 +232,7 @@ impl App {
         lit
     }
 
-    fn keep_presets(&mut self, work: &Work) {
+    pub fn keep_presets(&mut self, work: &Work) {
         if let Err(e) = self.store.save_presets(work.board.id, &work.presets) {
             self.say(&format!("{} {e}", tr("Пресеты не сохранились:", "The presets were not saved:")), true);
         }
@@ -230,17 +248,22 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.add_space(8.0);
             ui.horizontal_top(|ui| {
-                let width = ui.available_width() - 180.0;
+                let width = ui.available_width() - 290.0;
                 ui.vertical(|ui| {
                     ui.set_width(width);
                     muted(ui, tr(
-                        "Пресет хранит всё сразу: подсветку, клавиши, макросы и время сна. Щелчок включает его целиком. То же делают Ctrl и цифра на любой странице.",
-                        "A preset keeps everything at once: lighting, keys, macros and sleep times. A click puts it on, and so do Ctrl and its digit on every page.",
+                        "Пресет хранит всё сразу: подсветку, клавиши, макросы и время сна. Щелчок включает его целиком. То же делают Ctrl и цифра на любой странице. Файл от друга можно просто бросить на окно.",
+                        "A preset keeps everything at once: lighting, keys, macros and sleep times. A click puts it on, and so do Ctrl and its digit on every page. A file from a friend can simply be dropped on the window.",
                     ));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     if link(ui, tr("Открыть из файла", "Open from a file")).clicked() {
                         wish = Some(Wish::Import);
+                    }
+                    ui.add_space(12.0);
+                    let hint = tr("То, что сейчас в клавиатуре и на экране, в файл для других", "What the keyboard and the screen have now, in a file for others");
+                    if link(ui, tr("Поделиться", "Share")).on_hover_text(hint).clicked() {
+                        wish = Some(Wish::Share(None));
                     }
                 });
             });
@@ -299,21 +322,28 @@ impl App {
                 work.presets.list.push(p);
             }
             Wish::Update(n) => {
-                let name = work.presets.list[n].name.clone();
-                work.presets.list[n] = self.now(work, name);
+                let old = &work.presets.list[n];
+                let now = self.now(work, old.name.clone());
+                // A part takes in the same parts again.
+                work.presets.list[n] = if old.shared { now.only(&Parts { macros: true, ..old.parts() }) } else { now };
                 self.say(tr("Пресет сохранён", "The preset is saved"), false);
             }
             Wish::Rename(n) => {
                 self.presets.naming = Some(Naming { n, text: work.presets.list[n].name.clone(), fresh: true });
                 return;
             }
-            Wish::Export(n) => {
-                self.export_preset(&work.presets.list[n]);
+            Wish::Share(n) => {
+                let now = || self.now(work, tr("Мои настройки", "My settings").into());
+                let p = n.map_or_else(now, |n| work.presets.list[n].clone());
+                let parts = Parts { macros: false, ..p.parts() };
+                self.share(p, parts);
                 return;
             }
             Wish::Import => {
-                let Some(p) = self.import_preset(work) else { return };
-                work.presets.list.push(p);
+                if let Some(path) = rfd::FileDialog::new().add_filter("Fidoo", &["json"]).pick_file() {
+                    self.open_file(work, &path);
+                }
+                return;
             }
             Wish::Delete(which) if self.presets.sure != Some(which) => {
                 self.presets.sure = Some(which);
@@ -328,29 +358,6 @@ impl App {
             }
         }
         self.keep_presets(work);
-    }
-
-    fn export_preset(&mut self, p: &Preset) {
-        let name: String = p.name.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
-        let dialog = rfd::FileDialog::new().add_filter("Fidoo", &["json"]).set_file_name(format!("{name}.json"));
-        let Some(path) = dialog.save_file() else { return };
-        match store::write(&path, p) {
-            Ok(()) => self.say(tr("Файл сохранён", "File saved"), false),
-            Err(e) => self.say(&e.to_string(), true),
-        }
-    }
-
-    fn import_preset(&mut self, work: &Work) -> Option<Preset> {
-        let path = rfd::FileDialog::new().add_filter("Fidoo", &["json"]).pick_file()?;
-        let Ok(p) = store::read::<Preset>(&path) else {
-            self.say(tr("Файл не похож на пресет Fidoo", "This is not a Fidoo preset"), true);
-            return None;
-        };
-        let p = p.checked(&work.board);
-        if p.is_none() {
-            self.say(tr("Этот пресет для другой клавиатуры", "This preset is for another keyboard"), true);
-        }
-        p
     }
 
     /// One preset: a keyboard that plays its light while somebody looks, the name and what can be done with it.
@@ -408,7 +415,7 @@ impl App {
             return wish;
         }
         if !(near || state.on || state.changed || naming || r.has_focus()) {
-            muted(ui, light_name(work, p));
+            muted(ui, what(work, p));
             return wish;
         }
         let mut offer = |ui: &mut Ui, text: &str, hint: &str, new: Wish| {
@@ -427,7 +434,7 @@ impl App {
                     offer(ui, tr("Обновить", "Update"), hint, Wish::Update(n));
                 }
                 offer(ui, tr("Переименовать", "Rename"), "", Wish::Rename(n));
-                offer(ui, tr("В файл", "To a file"), tr("Чтобы перенести или отдать другу", "To move it or give it to a friend"), Wish::Export(n));
+                offer(ui, tr("В файл", "To a file"), tr("Чтобы перенести или отдать другу", "To move it or give it to a friend"), Wish::Share(Some(n)));
             }
             Which::Before => offer(ui, tr("Сохранить как пресет", "Save as a preset"), "", Wish::Keep),
         }
@@ -501,7 +508,15 @@ impl App {
             }
         }
         let shown = |c: Rgb| if c.iter().any(|v| *v > 10) { rgb(c) } else { CAP };
-        let key = |i: usize| colours.get(i).map_or(CAP, |c| shown(*c));
+        // Without a light the card shows which keys it would change.
+        let new = p.all.light.is_none().then(|| work.coming(p));
+        let changes: Vec<Spot> = new.iter().flat_map(|n| work.draft.changes(n)).map(|p| p.spot).collect();
+        let changed = |i: usize| changes.contains(&Spot::Cell(work.board.cell(&work.board.keys[i]) as u16));
+        let key = |i: usize| match colours.get(i) {
+            Some(c) => shown(*c),
+            None if changed(i) => MUTED,
+            None => CAP,
+        };
         let strip = under.as_ref().map(|f| f as &dyn Fn(f32) -> Color32);
         keyboard::sketch(ui.painter(), area, &work.board, key, lights.map(shown), strip);
         if live {
@@ -548,8 +563,18 @@ impl Small {
     }
 }
 
+/// What a card is about: its light, or the layers if there is none.
+fn what(work: &Work, p: &Preset) -> String {
+    let layers = p.all.layers.len();
+    let names = (0..layers).filter(|l| !p.all.layers[*l].is_empty()).map(|l| layer_name(l, layers));
+    match light_name(work, p) {
+        "" => names.collect::<Vec<_>>().join(", "),
+        name => name.into(),
+    }
+}
+
 /// The light under the keys by its name.
-fn light_name<'a>(work: &Work, p: &'a Preset) -> &'a str {
+pub fn light_name<'a>(work: &Work, p: &'a Preset) -> &'a str {
     match p.all.light.map(|l| Source::of(l.effect)) {
         Some(Source::Factory(n)) => work.board.effect(n).name(),
         Some(Source::Mode(n)) => MODES.get(n as usize).map_or("", |m| m.name()),

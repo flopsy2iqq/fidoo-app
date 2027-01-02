@@ -372,9 +372,20 @@ impl App {
             ui.add_space(40.0);
             // The bar for scrolling, if there is one, lies in the margin of the window.
             ui.allocate_ui(vec2(SIDE + 14.0, size.y), |ui| {
-                egui::ScrollArea::vertical().id_salt("controls").auto_shrink(false).show(ui, |ui| {
-                    ui.set_width(SIDE);
-                    ui.vertical(|ui| self.light_controls(ui, work));
+                let controls = egui::ScrollArea::vertical().id_salt("controls").auto_shrink(false);
+                ui.vertical(|ui| {
+                    controls.max_height(size.y - 42.0).show(ui, |ui| {
+                        ui.set_width(SIDE);
+                        ui.vertical(|ui| self.light_controls(ui, work));
+                    });
+                    // Always in sight, however much there is to set above.
+                    ui.set_max_width(SIDE);
+                    rule(ui);
+                    ui.add_space(2.0);
+                    let hint = tr("Сохранить подсветку в файл для других", "Save the lighting to a file for others");
+                    if link(ui, tr("Поделиться подсветкой", "Share the lighting")).on_hover_text(hint).clicked() {
+                        self.share_light(work);
+                    }
                 });
             });
         });

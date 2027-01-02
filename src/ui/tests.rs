@@ -8,8 +8,10 @@ use crate::stage::Source;
 use crate::store::{Flashing, Settings, Store, now, temporary};
 use crate::ui::install::Stage;
 use crate::worker::{Example, Screen, Worker};
-use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, accesskit::Role};
+use eframe::egui::{DroppedFile, Event, Key, Modifiers, PointerButton, Pos2, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 type Window = Harness<'static, Option<App>>;
@@ -947,4 +949,193 @@ fn the_equaliser_listens_until_it_is_told_not_to() {
     assert!(listens(&w));
     light_up(&mut w, "cardio");
     assert!(!listens(&w) && !app(&w).light.on_air);
+}
+
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// Lets go of a file over the window.
+fn drop_file(w: &mut Window, path: &Path) {
+    w.input_mut().dropped_files.push(Arc::new(Dropped(path.into())));
+    settle(w);
+}
+
+/// Clicks in the window that lies over the page, which may have the same words.
+fn tick(w: &mut Window, label: &str) {
+    w.get_all_by_label(label).last().unwrap().click();
+    settle(w);
+}
+
+/// Saves what has been picked, without the system's own window for files.
+fn saved(w: &mut Window, store: &Store) -> PathBuf {
+    assert!(app(w).sharing.is_some(), "the window is there");
+    let path = store.dir().join("for a friend.json");
+    w.state_mut().as_mut().unwrap().save_shared(&path);
+    for _ in 0..30 {
+        w.step();
+    }
+    assert!(app(w).sharing.is_none(), "the window goes away");
+    path
+}
+
+fn let_it_write(w: &mut Window) {
+    wait(w, |a| !a.is_writing() && a.work().unwrap().draft.waiting() == 0);
+}
+
+/// Opens a window whose keyboard has Esc instead of Caps Lock.
+fn with_esc(name: &str) -> (Window, Store) {
+    let (mut w, store) = open_with(FIDOO, name);
+    w.state_mut().as_mut().unwrap().work_mut().draft.set(&[(cell(0, CAPS), 0x29)]);
+    settle(&mut w);
+    click(&mut w, "Записать в клавиатуру");
+    click(&mut w, "Записать");
+    let_it_write(&mut w);
+    (w, store)
+}
+
+#[test]
+fn layers_go_to_a_friend_in_a_file() {
+    let (mut w, store) = with_esc("ui-share-keys");
+    click(&mut w, "Клавиши");
+    click(&mut w, "Поделиться");
+    let file = saved(&mut w, &store);
+
+    let (mut w, store) = open_with(FIDOO, "ui-share-keys-friend");
+    click(&mut w, "Игры");
+    click(&mut w, "Змейка");
+    let before = state(&w);
+    drop_file(&mut w, &file);
+    assert!(state(&w) == before && app(&w).work().unwrap().draft.waiting() == 0, "nothing happens before the answer");
+    click(&mut w, "Включить");
+    let_it_write(&mut w);
+    let after = state(&w);
+    assert_eq!(after.0[0][CAPS as usize], 0x29);
+    assert!((&after.1, after.2, after.3) == (&before.1, before.2, before.3), "only the keys have come");
+    let copies = store.backups("qk61-v2").into_iter().map(|b| crate::store::read(&b.path).unwrap());
+    assert!(copies.into_iter().any(|c: crate::draft::Snapshot| c.layers == before.0), "the old keymap has a copy");
+    assert!(app(&w).shows_page(Page::Presets), "the way back is in sight");
+    put_on(&mut w, "Как было");
+    assert!(state(&w) == before);
+}
+
+#[test]
+fn lighting_goes_without_the_keys() {
+    let (mut w, store) = with_esc("ui-share-light");
+    click(&mut w, "Игры");
+    click(&mut w, "Змейка");
+    let light = state(&w).2;
+    click(&mut w, "Поделиться подсветкой");
+    let file = saved(&mut w, &store);
+
+    let (mut w, _store) = open_with(FIDOO, "ui-share-light-friend");
+    w.state_mut().as_mut().unwrap().work_mut().draft.set(&[(cell(0, 2 * 16), 0x3E)]);
+    settle(&mut w);
+    let keys = state(&w).0;
+    drop_file(&mut w, &file);
+    click(&mut w, "Включить");
+    let work = app(&w).work().unwrap();
+    assert_eq!((state(&w).2, state(&w).0 == keys), (light, true));
+    assert!(!app(&w).is_writing() && work.draft.waiting() == 1, "an edit that waits is neither written nor lost");
+
+    // What such a card takes in later is still only a light.
+    w.state_mut().as_mut().unwrap().go(Page::Light);
+    settle(&mut w);
+    click(&mut w, "Игры");
+    click(&mut w, "Пинг-понг");
+    w.state_mut().as_mut().unwrap().go(Page::Presets);
+    settle(&mut w);
+    click(&mut w, "Обновить");
+    let kept = &app(&w).work().unwrap().presets.list[0];
+    assert_ne!(kept.all.light, light);
+    assert!(kept.parts().light && !kept.parts().layers.contains(&true) && !kept.parts().times);
+}
+
+#[test]
+fn edits_that_wait_are_not_written_together_with_a_file() {
+    let (mut w, store) = with_esc("ui-share-layer");
+    click(&mut w, "Клавиши");
+    click(&mut w, "Поделиться");
+    for layer in ["Mac", "Fn Windows", "Fn Mac"] {
+        tick(&mut w, layer);
+    }
+    let file = saved(&mut w, &store);
+
+    let (mut w, _store) = open_with(FIDOO, "ui-share-layer-friend");
+    w.state_mut().as_mut().unwrap().work_mut().draft.set(&[(cell(1, CAPS), 0x3E)]);
+    settle(&mut w);
+    let before = state(&w);
+    drop_file(&mut w, &file);
+    click(&mut w, "Включить");
+    assert!(!app(&w).is_writing() && state(&w) == before);
+    let draft = &app(&w).work().unwrap().draft;
+    assert_eq!(draft.key_edits(), [(cell(0, CAPS), 0x29), (cell(1, CAPS), 0x3E)], "both wait for the button");
+}
+
+#[test]
+fn macros_are_passed_on_only_when_asked_for() {
+    let (mut w, store) = open_with(FIDOO, "ui-share-macro");
+    w.state_mut().as_mut().unwrap().work_mut().draft.set(&[(cell(0, CAPS), 0x7701)]);
+    settle(&mut w);
+    click(&mut w, "Клавиши");
+    let has_text = |path: &Path| {
+        let p = crate::preset::open(path, &Board::new(Model::Qk61V2), false, Light::default()).unwrap();
+        p.all.macros.windows(4).any(|x| x == b"Best")
+    };
+    click(&mut w, "Поделиться");
+    let file = saved(&mut w, &store);
+    assert!(!has_text(&file), "there may be a password in it");
+    let (mut friend, _store) = open_with(FIDOO, "ui-share-macro-friend");
+    drop_file(&mut friend, &file);
+    click(&mut friend, "Включить");
+    assert_eq!(app(&friend).work().unwrap().draft.code(cell(0, CAPS)), 0x39, "a key without its macro stays as it was");
+
+    click(&mut w, "Поделиться");
+    click(&mut w, "Макросы: 1");
+    let file = saved(&mut w, &store);
+    assert!(has_text(&file));
+    drop_file(&mut friend, &file);
+    click(&mut friend, "Включить");
+    let_it_write(&mut friend);
+    assert_eq!(state(&friend).0[0][CAPS as usize], 0x7701);
+}
+
+#[test]
+fn a_file_is_refused_with_a_reason_or_kept_for_later() {
+    let (mut w, store) = with_esc("ui-share-later");
+    w.state_mut().as_mut().unwrap().go(Page::Presets);
+    settle(&mut w);
+    click(&mut w, "Поделиться");
+    let file = saved(&mut w, &store);
+
+    let (mut other, _store) = open(Model::Qk75, "ui-share-other");
+    drop_file(&mut other, &file);
+    assert!(app(&other).sharing.is_none());
+    other.get_by_label("Файл от CIDOO QK61 V2, а у вас CIDOO QK75");
+    let junk = store.dir().join("junk.json");
+    std::fs::write(&junk, b"{}").unwrap();
+    drop_file(&mut other, &junk);
+    other.get_by_label("Файл не похож на настройки Fidoo");
+
+    let (mut w, _store) = open_with(FIDOO, "ui-share-later-friend");
+    let before = state(&w);
+    drop_file(&mut w, &file);
+    click(&mut w, "Отмена");
+    let list = |w: &Window| app(w).work().unwrap().presets.list.len();
+    assert!(app(&w).sharing.as_ref().is_none_or(|s| s.leaving) && list(&w) == 0);
+    for _ in 0..30 {
+        w.step();
+    }
+    drop_file(&mut w, &file);
+    click(&mut w, "Только сохранить в пресеты");
+    assert!(list(&w) == 1 && state(&w) == before && app(&w).shows_page(Page::Presets));
 }
