@@ -1034,7 +1034,7 @@ fn lighting_goes_without_the_keys() {
     click(&mut w, "Игры");
     click(&mut w, "Змейка");
     let light = state(&w).2;
-    click(&mut w, "Поделиться подсветкой");
+    click(&mut w, "Поделиться");
     let file = saved(&mut w, &store);
 
     let (mut w, _store) = open_with(FIDOO, "ui-share-light-friend");

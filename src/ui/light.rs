@@ -16,7 +16,8 @@ use crate::stage::{Act, LampAct, Source};
 use crate::via::channel;
 use crate::worker::Order;
 use eframe::egui::{
-    self, Align, Color32, CursorIcon, Painter, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+    self, Align, Color32, CursorIcon, Layout, Painter, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextStyle, Ui,
+    pos2, vec2,
 };
 use std::collections::HashMap;
 
@@ -372,20 +373,9 @@ impl App {
             ui.add_space(40.0);
             // The bar for scrolling, if there is one, lies in the margin of the window.
             ui.allocate_ui(vec2(SIDE + 14.0, size.y), |ui| {
-                let controls = egui::ScrollArea::vertical().id_salt("controls").auto_shrink(false);
-                ui.vertical(|ui| {
-                    controls.max_height(size.y - 42.0).show(ui, |ui| {
-                        ui.set_width(SIDE);
-                        ui.vertical(|ui| self.light_controls(ui, work));
-                    });
-                    // Always in sight, however much there is to set above.
-                    ui.set_max_width(SIDE);
-                    rule(ui);
-                    ui.add_space(2.0);
-                    let hint = tr("Сохранить подсветку в файл для других", "Save the lighting to a file for others");
-                    if link(ui, tr("Поделиться подсветкой", "Share the lighting")).on_hover_text(hint).clicked() {
-                        self.share_light(work);
-                    }
+                egui::ScrollArea::vertical().id_salt("controls").auto_shrink(false).show(ui, |ui| {
+                    ui.set_width(SIDE);
+                    ui.vertical(|ui| self.light_controls(ui, work));
                 });
             });
         });
@@ -623,21 +613,29 @@ impl App {
     }
 
     fn light_controls(&mut self, ui: &mut Ui, work: &mut Work) {
-        if work.draft.lamp().is_some() {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 20.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 15.0;
+            if work.draft.lamp().is_some() {
                 let row = Tabs::new(ui, "lights", 13.5);
                 if row.tab(ui, tr("Под клавишами", "Under the keys"), !self.light.lamp).clicked() {
                     self.light.lamp = false;
                 }
                 let under = work.board.model == Model::Qk61V1;
-                let strip = if under { tr("Нижний свет", "Underglow") } else { tr("Индикатор", "Indicator") };
+                let strip = if under { tr("Снизу", "Underglow") } else { tr("Индикатор", "Indicator") };
                 if row.tab(ui, strip, self.light.lamp).clicked() {
                     self.light.lamp = true;
                 }
+            }
+            // At the top, because some modes have more to set than there is room for.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.style_mut().text_styles.insert(TextStyle::Body, normal(12.5));
+                let hint = tr("Сохранить подсветку в файл для других", "Save the lighting to a file for others");
+                if link(ui, tr("Поделиться", "Share")).on_hover_text(hint).clicked() {
+                    self.share_light(work);
+                }
             });
-            ui.add_space(6.0);
-        }
+        });
+        ui.add_space(6.0);
         let limits = work.board.lamp.as_ref().map(|l| (l.max_brightness, l.max_speed));
         if let (true, Some(before), Some((bright, fast))) = (self.light.lamp, self.light.lamp(work), limits) {
             let mut lamp = before;
